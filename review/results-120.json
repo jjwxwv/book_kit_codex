@@ -1,0 +1,145 @@
+{
+  "new_chapter": {
+    "stamp_exit": 0,
+    "check_exit": 1,
+    "build_exit": 1,
+    "changed_output": false,
+    "chapter5_exists": false,
+    "validation": {
+      "status": "FAIL",
+      "problemCodes": {
+        "coverage.gap": 1
+      },
+      "warningCodes": {}
+    },
+    "plan_guard": [
+      "coverage.gap"
+    ]
+  },
+  "missing_section": {
+    "check_exit": 1,
+    "build_exit": 1,
+    "old_page_preserved": true,
+    "validation": {
+      "status": "FAIL",
+      "problemCodes": {
+        "book.stale_page": 1
+      },
+      "warningCodes": {}
+    }
+  },
+  "during_audit": {
+    "merge": {
+      "exit": 1,
+      "status": null,
+      "flags": [
+        "audit.stale"
+      ]
+    },
+    "stale": null,
+    "extraction_queue": 1,
+    "validation": {
+      "status": "FAIL",
+      "problemCodes": {
+        "extraction.outdated": 1
+      },
+      "warningCodes": {}
+    }
+  },
+  "during_recheck": {
+    "before_stale": true,
+    "recheck_exit": 1,
+    "status": null,
+    "flags": [
+      "audit.stale"
+    ],
+    "after_stale": true,
+    "validation": {
+      "status": "FAIL",
+      "problemCodes": {
+        "extraction.outdated": 1
+      },
+      "warningCodes": {}
+    }
+  },
+  "contradictory_verdict": {
+    "exit": 1,
+    "flags": [
+      "audit.scope"
+    ],
+    "audit": null,
+    "warnings": []
+  },
+  "budget": {
+    "allocations": {
+      "2": 1,
+      "3": 0,
+      "4": 0,
+      "1": 0
+    },
+    "actual": {
+      "3": 1
+    },
+    "merge": {
+      "exit": 0,
+      "status": "pending_approval",
+      "flags": []
+    }
+  },
+  "prior_origin": {
+    "exit": 1,
+    "flags": [
+      "audit.prior"
+    ],
+    "verdict_from": "cross",
+    "finding_from": "ch-2",
+    "status": null,
+    "closed": null
+  },
+  "incremental": {
+    "keep": 4,
+    "ranges": [
+      "l.6"
+    ]
+  },
+  "office_gap": {
+    "text_lines": [
+      5,
+      7,
+      9
+    ],
+    "exit": 1,
+    "flags": [
+      "extraction.locator_gap"
+    ]
+  },
+  "slide_gap": {
+    "slides": 4,
+    "slide2_has_content": true,
+    "exit": 1,
+    "flags": [
+      "extraction.locator_gap"
+    ],
+    "warnings": [],
+    "extract_count": 1
+  },
+  "pdf_gap": {
+    "pages": 4,
+    "exit": 1,
+    "flags": [
+      "extraction.locator_gap"
+    ],
+    "warnings": [],
+    "extract_count": 1
+  },
+  "preview_math": {
+    "mean": 10,
+    "median": 7,
+    "mode": 7,
+    "quartiles": [
+      4.0,
+      7.0,
+      9.0
+    ]
+  }
+}

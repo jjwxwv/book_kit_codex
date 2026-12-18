@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "book-kit",
+  "version": "1.2.0",
+  "description": "Build and update source-grounded HTML study books with Codex. Includes Thai and English workflows, two reading levels and review before fixes.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Book Kit",
+        "shortDescription": "สร้างหนังสือ HTML จากเอกสารเรียนและสไลด์",
+        "category": "Productivity",
+        "brandColor": "#175D61",
+        "defaultPrompt": [
+          "สร้างหนังสือสรุปภาษาไทยระดับ 2 จาก sources/",
+          "อัปเดตหนังสือเฉพาะบทที่มีการเปลี่ยนแปลง",
+          "ตรวจหนังสือแล้วรายงานก่อนแก้ไข"
+        ]
+      }
+    }
+  }
+}

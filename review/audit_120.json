@@ -1,0 +1,286 @@
+{
+  "failed_stamp": {
+    "before": [
+      "ext:ch2/2.1-central.md#U1-U5"
+    ],
+    "rejected": 1,
+    "problems": [
+      "extraction.truncated"
+    ],
+    "plan_changed": true,
+    "after_failure": [
+      "ext:ch2/2.1-central.md#U1-U4"
+    ],
+    "restamp": 0,
+    "after_correction": [
+      "ext:ch2/2.1-central.md#U1-U4"
+    ],
+    "plan_exit": 1,
+    "remaining": [
+      "coverage.gap"
+    ],
+    "replan": {
+      "extractions": [
+        {
+          "extraction": "ch2/2.1-central.md",
+          "new": [
+            5
+          ]
+        }
+      ],
+      "do": "use book-architect.md (delta) with these entries, then run sync_state.py --plan"
+    }
+  },
+  "lines": {
+    "lines": 3,
+    "spans": [
+      "l.0-999",
+      "s.8"
+    ],
+    "stamp": 0,
+    "problems": [],
+    "warnings": [],
+    "queue": 0
+  },
+  "scope_without_expect": {
+    "exit": 0,
+    "codes": [],
+    "audit": {
+      "report": ".book-state/audits/audit-1.json",
+      "status": "clean",
+      "level": 2,
+      "summary": {
+        "critical": 0,
+        "major": 0,
+        "minor": 0
+      },
+      "parts": [
+        "cross"
+      ],
+      "carried": 0,
+      "closed_prior": [],
+      "findings": []
+    },
+    "scope": []
+  },
+  "scope_with_expect": {
+    "exit": 0,
+    "codes": [],
+    "audit": {
+      "report": ".book-state/audits/audit-2.json",
+      "status": "pending_approval",
+      "level": 2,
+      "summary": {
+        "critical": 1,
+        "major": 0,
+        "minor": 0
+      },
+      "parts": [
+        "cross",
+        "ch-2"
+      ],
+      "carried": 0,
+      "closed_prior": [],
+      "findings": [
+        "F1 critical coverage ch-2 — no audit part for ch-2 — the auditor for it did not report; this part was not audited"
+      ],
+      "confirmation": "A2-83e8f3ad"
+    },
+    "approval_exit": 0,
+    "recheck_without_chapter_part": {
+      "exit": 0,
+      "status": "applied"
+    }
+  },
+  "published_page": {
+    "before": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "after": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "same_id": true,
+    "incorrect_visible": true,
+    "draft_changed": false,
+    "merged": {
+      "exit": 0,
+      "codes": [],
+      "audit": {
+        "report": ".book-state/audits/audit-1.json",
+        "status": "clean",
+        "level": 2,
+        "summary": {
+          "critical": 0,
+          "major": 0,
+          "minor": 0
+        },
+        "parts": [
+          "ch-1",
+          "ch-2",
+          "ch-3",
+          "ch-4",
+          "cross"
+        ],
+        "carried": 0,
+        "closed_prior": [],
+        "findings": []
+      }
+    },
+    "stale": false,
+    "repaired_by_rebuild": true
+  },
+  "missing_page": {
+    "same_id": true,
+    "validation": {
+      "exit": 1,
+      "problems": [
+        "book.page_missing",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file",
+        "link.file"
+      ],
+      "warnings": []
+    },
+    "merged": {
+      "exit": 0,
+      "codes": [],
+      "audit": {
+        "report": ".book-state/audits/audit-1.json",
+        "status": "clean",
+        "level": 2,
+        "summary": {
+          "critical": 0,
+          "major": 0,
+          "minor": 0
+        },
+        "parts": [
+          "ch-1",
+          "ch-2",
+          "ch-3",
+          "ch-4",
+          "cross"
+        ],
+        "carried": 0,
+        "closed_prior": [],
+        "findings": []
+      }
+    }
+  },
+  "revision_only": {
+    "plan_exit": 0,
+    "assigned": {
+      "2": {
+        "mode": "delta",
+        "changed": [
+          "2.1"
+        ],
+        "added": [],
+        "removed": [],
+        "reordered": false
+      }
+    },
+    "before": 1,
+    "body_identical": true,
+    "after": 0,
+    "validation": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "new_text_in_page": false,
+    "delta": {}
+  },
+  "thai_control": [
+    "PASS Thai source L1 / 4 units, 0 validation warnings, expected content, simulated audit",
+    "PASS Thai source L2 / 4 units, 0 validation warnings, expected content, simulated audit",
+    "PASS L2 to L1 reuses the original draft"
+  ],
+  "thai_revision_only": {
+    "stamp": 0,
+    "plan": 0,
+    "assigned": {
+      "1": {
+        "mode": "delta",
+        "changed": [
+          "1"
+        ],
+        "added": [],
+        "removed": [],
+        "reordered": false
+      }
+    },
+    "before": 1,
+    "body_identical": true,
+    "build": 0,
+    "validation": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "source_says_12": true,
+    "notes_say_12": true,
+    "published_says_10": true,
+    "delta": {}
+  },
+  "direct_link": {
+    "before": 0,
+    "destination": "sec-2-3",
+    "read": [
+      "#sec-2-1",
+      "#sec-2-2",
+      "#sec-2-2-1",
+      "#sec-2-2-2",
+      "#sec-2-2-2-1"
+    ]
+  },
+  "resume_after_removal": {
+    "previous": "ch-4.html#sec-4-2",
+    "after": "ch-4.html#sec-4-2",
+    "visible": true,
+    "target_present": false,
+    "validation": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    }
+  }
+}

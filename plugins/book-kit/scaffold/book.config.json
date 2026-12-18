@@ -1,0 +1,28 @@
+{
+  "book": {
+    "title": "ตั้งชื่อหนังสือที่นี่",
+    "subtitle": "",
+    "author": "",
+    "language": "th"
+  },
+  "content": {
+    "level": 2,
+    "audience": "ผู้เรียนที่ต้องการเข้าใจเนื้อหาจริง ไม่ใช่ท่องจำ",
+    "style_notes": "",
+    "recall_questions": true
+  },
+  "ui": {
+    "palette": "notebook",
+    "features": {
+      "math_katex_cdn": false,
+      "mermaid_cdn": false
+    }
+  },
+  "pipeline": {
+    "max_parallel_agents": 6
+  },
+  "audit": {
+    "max_source_spot_checks": 10,
+    "max_fix_batches": 5
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "jjwxwv-books",
+  "interface": {
+    "displayName": "JJWXWV Books"
+  },
+  "plugins": [
+    {
+      "name": "book-kit",
+      "source": {
+        "source": "local",
+        "path": "./plugins/book-kit"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

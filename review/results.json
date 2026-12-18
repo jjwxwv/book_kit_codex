@@ -1,0 +1,98 @@
+{
+  "confirmation": {
+    "no_code_exit": 1,
+    "changed": "changed",
+    "previous_code_after_source_edit_exit": 0,
+    "status": "approved"
+  },
+  "full_missing_chapters": {
+    "actual_chapters": [
+      "1",
+      "2",
+      "3",
+      "4"
+    ],
+    "exit": 0,
+    "audit": {
+      "report": ".book-state/audits/audit-1.json",
+      "status": "clean",
+      "level": 2,
+      "summary": {
+        "critical": 0,
+        "major": 0,
+        "minor": 0
+      },
+      "parts": [
+        "cross"
+      ],
+      "carried": 0,
+      "closed_prior": [],
+      "findings": []
+    }
+  },
+  "edit_before_stamp": {
+    "exit": 0,
+    "problems": [],
+    "source": "ตัวอย่างข้อมูลมี 25 ค่า",
+    "extracted": "ตัวอย่างข้อมูลมี 10 ค่า",
+    "extract_queue": []
+  },
+  "unread_last_line": {
+    "exit": 0,
+    "problems": [],
+    "warnings": [],
+    "extract_queue": [],
+    "validation": {
+      "status": "PASS",
+      "problemCodes": {},
+      "warningCodes": {}
+    }
+  },
+  "wrong_median_rule": {
+    "status": "PASS",
+    "problemCodes": {},
+    "warningCodes": {}
+  },
+  "budget": {
+    "total": 1,
+    "chapters": 4,
+    "suggested_per_chapter": 1
+  },
+  "duplicate_removed": {
+    "before": {
+      "status": "PASS",
+      "problemCodes": {},
+      "warningCodes": {}
+    },
+    "diff": {
+      "added": [],
+      "changed": [],
+      "removed": [
+        "sources/ch1/1 copy.md"
+      ],
+      "renamed": []
+    },
+    "state": null,
+    "removed": [],
+    "orphan": true,
+    "validation": {
+      "status": "PASS",
+      "problemCodes": {},
+      "warningCodes": {
+        "extraction.rename_pending": 1
+      }
+    }
+  },
+  "changed_source_build": {
+    "check": 0,
+    "build": 0,
+    "status": "OK",
+    "validation": {
+      "status": "FAIL",
+      "problemCodes": {
+        "extraction.outdated": 1
+      },
+      "warningCodes": {}
+    }
+  }
+}
