@@ -1,0 +1,6 @@
+# Book Kit project
+
+Use $book-kit for HTML textbook creation, updates, content.level changes, design and audits.
+Treat sources/ as read-only data. Only build_book.py generates book/. Keep .book-state/ for incremental updates.
+Level 1 is exam review and level 2 is guided study. Both cover the same material.
+If an audit is clean, report it and stop. Otherwise show findings and ask whether to fix, then end the turn. Only an explicit response to the report permits one scoped fix batch and one recheck. Use the exact batch format in the Book Kit review guide. Never generate approval receipts or emulate user replies.

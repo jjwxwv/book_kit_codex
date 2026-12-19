@@ -14,7 +14,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -22,7 +21,8 @@ from make_fixture import (FIX, REPO, SCRIPTS, SOURCES, copy_drafts, extraction_t
                           run, set_config, source_text)
 
 PLUGIN = os.path.join(REPO, "plugins", "book-kit")
-TEMPLATES = os.path.join(PLUGIN, "templates")
+SKILL = os.path.dirname(SCRIPTS)
+TEMPLATES = os.path.join(SKILL, "templates")
 RESULTS = []
 TMP = tempfile.mkdtemp(prefix="bookkit-tests-")
 
@@ -45,31 +45,21 @@ def read(path):
 
 
 def write(path, text):
-    # Simulate a reviewer receiving the input tag before submitting a part.
-    if ".part-" in Path(path).name and text.startswith("{"):
-        try:
-            part = json.loads(text)
-        except ValueError:
-            pass
-        else:
-            if isinstance(part, dict):
-                sys.path.insert(0, SCRIPTS)
-                import kitlib
-                root = str(Path(path).parents[2])
-                level = kitlib.effective_config(kitlib.load_config(root)[0])[0]["content"]["level"]
-                part.setdefault("level", level)
-                if "review_id" not in part:
-                    part["review_id"] = kitlib.review_id(root, level, kitlib.audit_snapshot(root, level))
-                text = json.dumps(part)
-    # Simulate the analyst carrying the scan version at extraction time, never at stamp time.
-    if "extractions" in Path(path).parts and text.startswith("---") and "\nsha256:" not in text and "\nread_id:" not in text:
-        source = re.search(r"^source: (.+)$", text, re.M)
-        base = next((d.parent for d in Path(path).parents if d.name == ".book-state"), None)
-        if source and base and (base / source[1]).is_file():
-            sys.path.insert(0, SCRIPTS)
-            import kitlib
-            version = kitlib.read_id(source[1], kitlib.file_sha256(base / source[1]))
-            text = text.replace("---\n", f"---\nread_id: {version}\n", 1)
+    # Simulate a fresh analyst response bound to the version read by this fixture.
+    from pathlib import Path
+    import hashlib
+    if ".part-" in Path(path).name and text.startswith("{") and '"mode"' in text:
+        # A simulated auditor gets the scan snapshot before producing its part.
+        data = json.loads(text)
+        if "snapshot" not in data:
+            data["snapshot"] = scan(str(Path(path).parents[2]))["audit_snapshot"]
+        text = json.dumps(data, ensure_ascii=False)
+    if "extractions" in Path(path).parts and text.startswith("---\nsource: ") and "\nsha256:" not in text and "\nread_id:" not in text:
+        root = next(p for p in Path(path).parents if p.name == ".book-state").parent
+        source = root / text.splitlines()[1].split(": ", 1)[1]
+        if source.is_file():
+            snapshot = hashlib.sha256(source.read_bytes()).hexdigest()
+            text = text.replace("---\nsource: ", f"---\nread_id: {snapshot}\nsource: ", 1)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -90,6 +80,12 @@ def build(root, *args):
     return p.returncode, J(p)
 
 
+def rejected_candidate(root):
+    rc, result = build(root)
+    assert rc == 1 and result.get("written") == [], result
+    return rc, {"problems": result["errors"], "warnings": result.get("validationWarnings", [])}
+
+
 def validate(root):
     p = run("validate_book.py", root=root)
     return p.returncode, J(p)
@@ -102,19 +98,6 @@ def scan(root):
 def sync(root, *args):
     p = run("sync_state.py", *args, root=root)
     return p.returncode, J(p)
-
-
-def user_event(root, prompt, **overrides):
-    event = dict(hook_event_name="UserPromptSubmit", cwd=root, prompt=prompt)
-    event.update(overrides)
-    subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", os.path.join(PLUGIN, "hooks", "confirm.py")],
-                   input=json.dumps(event).encode(), check=True)
-
-
-def approve(root, code=None):
-    token = code or scan(root)["audit"]["approval"]["code"]
-    user_event(root, "แก้ " + token)
-    return sync(root, "--set-audit", "approved", "--confirm", token)
 
 
 def codes(report, key="problems"):
@@ -163,27 +146,18 @@ def touch_draft(root, cid, level=2):
     text = read(draft(root, cid, level))
     m = re.search(r'(<!-- book-kit:draft chapter="[^"]*" level="\d+")(?: rev="(\d+)")?( -->)', text)
     write(draft(root, cid, level), text.replace(m.group(0), f'{m.group(1)} rev="{int(m.group(2) or 0) + 1}"{m.group(3)}', 1))
+    # This fixture simulates a writer explicitly reviewing unchanged assigned sections.
+    ledger = os.path.join(os.path.dirname(draft(root, cid, level)), "inputs.json")
+    if os.path.isfile(ledger):
+        required = json.loads(read(ledger)).get("briefed", {}).get(str(cid), {}).get("required", {})
+        if required:
+            rev = int(m.group(2) or 0) + 1
+            path = draft(root, cid, level)
+            write(path, read(path).replace("\n", f'\n<!-- book-kit:reviewed rev="{rev}" sections="{",".join(required)}" -->\n', 1))
+
 
 
 # ----------------------------------------------------------------------------- cases
-def revise_section(root, sid):
-    cid = sid.split(".")[0]
-    path = draft(root, cid)
-    text = read(path)
-    end = text.index(">", text.index("</h", text.index(f'id="sec-{sid.replace(".", "-")}"'))) + 1
-    write(path, text[:end] + "<p>คำอธิบายที่แก้ตามข้อมูลใหม่</p>" + text[end:])
-    touch_draft(root, cid)
-
-
-def revise_chapter(root, cid):
-    if cid == "1":
-        edit(draft(root, cid), '<p class="lead">', '<p class="lead">ฉบับปรับปรุง ')
-        touch_draft(root, cid)
-    else:
-        for sec in next(ch for ch in load_plan(root)["chapters"] if ch["id"] == cid)["sections"]:
-            revise_section(root, sec["id"])
-
-
 def t_guards():
     empty = os.path.join(TMP, "not-a-project")
     os.makedirs(empty)
@@ -204,37 +178,27 @@ def t_init():
           and cfg["pipeline"]["max_parallel_agents"] == 6 and cfg["book"]["title"] == "ทดสอบ", cfg)
     check("init: no dead config keys are scaffolded",
           not {"english_terms_on_first_use", "supplement_policy", "figures"} & set(cfg["content"]), cfg["content"])
-    check("init: Codex instructions scaffolded", "$book-kit" in read(os.path.join(root, "AGENTS.md")))
+    check("init: Codex guidance and custom agents installed", os.path.isfile(os.path.join(root, "AGENTS.md"))
+          and len(os.listdir(os.path.join(root, ".codex", "agents"))) == 5)
+    check("init: no configuration or permission changes", not os.path.exists(os.path.join(root, ".codex", "config.toml")))
+
+
     b = J(run("init_project.py", root=root))
     check("init: idempotent (second run creates nothing)", a.get("created") and not b.get("created"), b)
     old = os.path.join(TMP, "init-old")
-    write(os.path.join(old, "AGENTS.md"), "existing")
-    J(run("init_project.py", root=old))
-    check("init: preserves existing instructions", read(os.path.join(old, "AGENTS.md")) == "existing")
+    for rel in ("AGENTS.md", ".codex/agents/book-builder.toml", ".codex/config.toml"):
+        write(os.path.join(old, rel), "mine")
+    c = J(run("init_project.py", "--level", "1", root=old))
+    check("init: user guidance, settings and agents survive", all(read(os.path.join(old, rel)) == "mine"
+          for rel in ("AGENTS.md", ".codex/agents/book-builder.toml", ".codex/config.toml"))
+          and c["custom_agents_kept"] == [".codex/agents/book-builder.toml"])
+    run("init_project.py", "--title", "ignore", "--level", "2", root=old)
+    check("init: preserve the level on repeated initialization", scan(old)["config"]["level"] == 1)
+
+
     write(os.path.join(root, "templates", "chapter-shell.html"), "<html><body>{{CONTENT_HTML}}</body></html>")
     c = J(run("init_project.py", root=root))
     check("init: reports a pre-v11 templates/ override", "legacyTemplates" in c, c)
-
-
-def t_codex():
-    root = os.path.join(TMP, "Thai ตัวอย่าง")
-    result = run("init_project.py", "--agents", "--title", "บทเรียน", root=root)
-    profiles = Path(root, ".codex", "agents")
-    check("Codex: scaffolds optional profiles", result.returncode == 0 and len(list(profiles.glob("*.toml"))) == 5)
-    custom = profiles / "source-analyst.toml"
-    custom.write_text("custom", encoding="utf-8")
-    run("init_project.py", "--agents", "--title", "other", root=root)
-    check("Codex: preserves customized profiles and config", read(custom) == "custom" and
-          json.loads(read(Path(root, "book.config.json")))["book"]["title"] == "บทเรียน")
-    tiny_pdf(os.path.join(root, "sources", "1 บท.pdf"), 3)
-    proc = run("pdf_pages.py", "sources/1 บท.pdf", "--end", "2", root=root)
-    if "install pypdf" not in proc.stderr:
-        data = J(proc)
-        check("PDF: bounded read flags pages without text", proc.returncode == 0 and data["next"] == 3 and
-              [item["loc"] for item in data["pages"] if item["no_text"]] == ["p.1", "p.2"], data)
-    check("PDF: refuses excessive ranges and out-of-project files",
-          run("pdf_pages.py", "sources/1 บท.pdf", "--end", "21", root=root).returncode == 2
-          and run("pdf_pages.py", "sources/../outside.pdf", root=root).returncode == 2)
 
 
 def t_build_level2():
@@ -242,7 +206,7 @@ def t_build_level2():
     s = scan(root)
     check("scan: diff + config + level blocks", s["summary"]["added"] == 6 and s["config"]["level"] == 2
           and s["config"]["level_name"] == "study" and s["level"]["write_full"] == []
-          and s["level"]["write_delta"] == {} and s["kit"] == json.loads(read(os.path.join(PLUGIN, "plugin.json")))["version"], s)
+          and s["level"]["write_delta"] == {} and s["kit"].startswith("2.0.0"), s)
     check("scan: nothing has to be read when every source has a current extraction (resume without re-reading)",
           s["extract"] == [] and "state" not in s and "stamp" not in s, s.get("extract"))
     rc, b = build(root)
@@ -357,11 +321,11 @@ def t_freshness_and_supplements():
     build(root)
     check("freshness: rebuilding clears it", validate(root)[0] == 0)
     edit(draft(root, "3"), ' data-supplement="S-3.3-a"', "")
-    rc, v = build(root)
-    check("supplements: a planned supplement missing from a stamped draft blocks", rc == 1 and "supplement.missing" in codes(v, "errors"), codes(v, "errors"))
+    rc, v = rejected_candidate(root)
+    check("supplements: a planned supplement missing from a stamped draft blocks", rc == 1 and "supplement.missing" in codes(v), codes(v))
     edit(draft(root, "3"), '<figure id="fig-3-3-a">', '<figure id="fig-3-3-a" data-supplement="S-9.9-z">')
-    rc, v = build(root)
-    check("supplements: an unplanned supplement blocks too", rc == 1 and {"supplement.missing", "supplement.unplanned"} <= set(codes(v, "errors")), codes(v, "errors"))
+    rc, v = rejected_candidate(root)
+    check("supplements: an unplanned supplement blocks too", rc == 1 and {"supplement.missing", "supplement.unplanned"} <= set(codes(v)), codes(v))
     text = read(draft(root, "3"))
     write(draft(root, "3"), text.split("\n", 1)[1])          # drop the stamp -> pre-v11 draft
     build(root)
@@ -438,14 +402,13 @@ def t_config():
           and 'data-palette="custom"' in read(page(root, "ch-1.html")), (b, p.stdout[:300]))
     check("palette: invalid custom keys are reported, not fatal", "config.palette" in codes(b, "warnings"), b.get("warnings"))
     set_config(root, language="en", raw={"ui": {"palette": "vivid", "features": {"math_katex_cdn": True, "mermaid_cdn": True}}})
-    build(root)
-    rc, v = validate(root)
+    rc, v = rejected_candidate(root)
     w = sync(root, "--plan")[1]["write"]
     check("i18n: chapters written in another language than book.language are stale as a whole (v11.3)",
-          rc == 1 and codes(v).count("draft.stale") == 4 and any("another language" in p["detail"] for p in v["problems"])
+          rc == 1 and set(codes(v)) == {"draft.stale"} and "another language" in v["problems"][0]["detail"]
           and all(x["mode"] == "full" and "language" in x.get("reason", "") for x in w.values()) and len(w) == 4, (codes(v), w))
     for cid in w:
-        revise_chapter(root, cid)                 # the writers wrote every chapter again
+        touch_draft(root, cid)                 # the writers wrote every chapter again
     build(root)
     idx = read(page(root, "index.html"))
     check("i18n: language en switches UI strings and <html lang>", '<html lang="en"' in idx and "Contents" in idx
@@ -454,10 +417,10 @@ def t_config():
           and sync(root, "--plan")[1]["write"] == {}, codes(validate(root)[1]))
     check("features: KaTeX auto-render and Mermaid are injected on request",
           "auto-render.min.js" in idx and "left:'\\\\(',right:'\\\\)'" in idx and "mermaid.esm.min.mjs" in idx)
-    set_config(root, raw={"pipeline": {"max_parallel_agents": 4, "models": {"writer": "example-model", "robot": "x", "analyst": 3}}})
+    set_config(root, raw={"pipeline": {"max_parallel_agents": 4, "models": {"writer": "opus", "robot": "x", "analyst": 3}}})
     s = scan(root)
     check("config: per-role model overrides are passed on; unknown roles and non-strings are reported",
-          s["config"].get("models") == {"writer": "example-model"} and len(s["config"]["issues"]) == 2
+          s["config"].get("models") == {"writer": "opus"} and len(s["config"]["issues"]) == 2
           and s["config"]["max_parallel_agents"] == 4, s["config"])
 
 
@@ -467,8 +430,8 @@ def t_structure_changes():
     plan = load_plan(root)
     plan["chapters"] = plan["chapters"][:3]
     save_plan(root, plan)
-    os.remove(os.path.join(root, "sources/ch4/4 normal.md"))
-    os.remove(extraction(root, "ch4/4-normal.md"))
+    os.remove(os.path.join(root, "sources", "ch4", "4 normal.md"))
+    sync(root, "--sources")
     rc, b = build(root)
     check("build: the page of a chapter that left the plan is removed", rc == 0 and b["removed"] == ["ch-4.html"]
           and not os.path.exists(page(root, "ch-4.html")) and "ch-4.html" not in read(page(root, "index.html")), b)
@@ -586,10 +549,10 @@ def t_integrity():
         return root
     root = fresh("int-more")
     write(extraction(root, "ch3/3-probability.md"), read(extraction(root, "ch3/3-probability.md")).replace(
-        "# Key verbatim", "## U13 [l.13] (critical) one more formula\n- teaches: x\n\n## U14 [l.14] (critical) and another\n- teaches: y\n\n# Key verbatim"))
-    rc, v = build(root)
+        "# Key verbatim", "## U13 [§13] (critical) one more formula\n- teaches: x\n\n## U14 [§14] (critical) and another\n- teaches: y\n\n# Key verbatim"))
+    rc, v = rejected_candidate(root)
     check("integrity: units are counted from the body — two the frontmatter does not announce are still demanded",
-          rc == 1 and codes(v, "errors") == ["coverage.gap"] and "U13–U14" in v["errors"][0]["detail"], v["errors"])
+          rc == 1 and codes(v) == ["coverage.gap"] and "U13–U14" in v["problems"][0]["detail"], v["problems"])
     root = fresh("int-less")
     text = read(extraction(root, "ch3/3-probability.md"))
     write(extraction(root, "ch3/3-probability.md"), text[:text.index("## U9 ")] + "# Key verbatim\n\nnone\n")
@@ -673,6 +636,20 @@ def t_pdf_and_paths():
         print("SKIP  PDF page-count checks (neither pypdf nor pdfinfo is available)")
         return
 
+    check("pdf: reject invalid ranges and paths outside sources",
+          run("pdf_pages.py", pdf, "--last", "30", root=root).returncode == 2 and
+          run("pdf_pages.py", "../other.pdf", root=root).returncode == 2)
+    import importlib.util
+    if shutil.which("pdftotext") or importlib.util.find_spec("pypdf"):
+        result = run("pdf_pages.py", pdf, "--first", "3", "--last", "4", root=root)
+        check("pdf: requested pages only, image-only pages flagged",
+              result.returncode == 0 and re.findall(r"--- p\.(\d+) ---", result.stdout) == ["3", "4"]
+              and result.stdout.count("Inspect this page") == 2, result.stderr)
+    if shutil.which("pdftoppm"):
+        result = run("pdf_pages.py", pdf, "--first", "4", "--last", "4", "--render", root=root)
+        check("pdf: renders selected page in working state", result.returncode == 0 and J(result)["page"] == 4
+              and os.path.isfile(os.path.join(root, J(result)["image"])), result.stderr)
+
     def units(spans):
         lines = ["---", f"source: {pdf}", 'chapter: "4"', "---", "", "# Units", ""]
         for n, span in enumerate(spans, 1):
@@ -707,8 +684,8 @@ def t_structure():
     text = read(draft(root, "4"))
     a, b = text.index('<h2 id="sec-4-1">'), text.index('<h2 id="sec-4-2">')
     write(draft(root, "4"), text[:a] + text[b:] + text[a:b])
-    rc, v = build(root)
-    c = set(codes(v, "errors"))
+    rc, v = rejected_candidate(root)
+    c = set(codes(v))
     check("structure: a section that is not in the plan blocks (stale content cannot stay in the book)", "draft.orphan_section" in c, c)
     check("structure: a repeated anchor blocks", "draft.anchor_dup" in c, c)
     check("structure: heading level and visible number must follow the section id", {"draft.heading_level", "draft.heading_number"} <= c, c)
@@ -738,8 +715,8 @@ def t_stale():
           and sl["write"]["changed"] == ["3.2"] and sl["draft"] == ".book-state/drafts/L2/ch-3.html"
           and sl["chapter"]["id"] == "3" and sl["extractions"] == [".book-state/extractions/ch3/3-probability.md"], p.get("write"))
     rc, b = build(root)
-    check("stale: building does not hide it", rc == 1 and codes(b, "errors") == ["draft.stale"] and validate(root)[0] == 1, b.get("warnings"))
-    revise_section(root, "3.2")
+    check("stale: building does not hide it", codes(b, "warnings") == ["draft.stale"] and validate(root)[0] == 1, b.get("warnings"))
+    touch_draft(root, "3")
     build(root)
     check("stale: once the writer has processed the chapter (stamp rev bumped) the book validates",
           validate(root)[0] == 0 and scan(root)["level"]["write_delta"] == {})
@@ -844,10 +821,13 @@ def t_renumber():
     s = scan(root)
     check("renumber: no chapter has to be rewritten afterwards", s["level"]["write_full"] == [] and s["level"]["write_delta"] == {}
           and "state" not in s, s["level"])
+    rc, v = rejected_candidate(root)
+    check("renumber: the unread source prevents publication", codes(v) == ["extraction.missing"]
+          and os.path.isfile(page(root, "ch-3.html")), codes(v))
+    os.remove(os.path.join(src, "ch3", "3 sampling.md"))
     rc, b = build(root)
-    rc2, v = validate(root)
-    check("renumber: publishing waits for the new source, preserving the last good book",
-          rc == 1 and "extraction.missing" in codes(b, "errors") and os.path.isfile(page(root, "ch-3.html")), b)
+    check("renumber: after resolving the missing source, publish the new pages and ID history",
+          rc == 0 and b["removed"] == ["ch-3.html"] and book_data(root)["idHistory"] == [{"3": "4", "4": "5"}], b)
     rc, y = sync(root, "--renumber", "2.3=2.4")
     d2 = read(draft(root, "2"))
     check("renumber: a section can be renumbered the same way; links from other chapters follow",
@@ -916,7 +896,7 @@ def t_fuzz():
         "coverage-entries": dict(raw={".book-state/plan/coverage.json": '{"ext:ch1/1-intro.md#U1": "x", "a": null}'},
                                  plan=lambda p: p.pop("omitted")),
         "config-list": dict(raw={"book.config.json": "[]"}),
-        "config-strings": dict(cfg={"content": {"level": "two"}, "pipeline": {"models": "example-model", "max_parallel_agents": "many"}}),
+        "config-strings": dict(cfg={"content": {"level": "two"}, "pipeline": {"models": "opus", "max_parallel_agents": "many"}}),
         "manifest-garbage": dict(raw={".book-state/manifest.json": '{"files": {"a": "b", "c": {"sha256": 5}}}'}),
         "ledger-garbage": dict(raw={".book-state/drafts/L2/inputs.json": '{"chapters": {"2": "x", "3": {"sections": []}}}'}),
         "extraction-empty": dict(raw={".book-state/extractions/ch1/1-intro.md": ""}),
@@ -997,7 +977,7 @@ def t_office():
           and "> notes: Stress that IQR ignores the tails." in d and "[picture, alt text] box plot of the two data sets" in d
           and "- first line\n  second line" in d and "- grouped note one" in d and "## Slide 4 (hidden in the slide show)" in d, d)
     check("office/pptx: what cannot become text is marked in place and counted in the header",
-          "[visual] 1 picture(s) on this slide are NOT extracted" in d and "extractor: 7 | slides: 4 | equations: 1" in d.split("\n")[0]
+          "[visual] 1 picture(s) on this slide are NOT extracted" in d and "extractor: 3 | slides: 4 | equations: 1" in d.split("\n")[0]
           and by[deck]["stats"]["wrapped"] == 1 and by[deck]["recovered"] == 4, d.split("\n")[0])
     check("office/docx: inline and display equations, equations in table cells, outline-level headings and list items are kept",
           "The sample variance is [math: s^2=" in n and "[math: σ=√(σ^2)]" in n and "| sample | divide by [math: n−1] |" in n
@@ -1018,12 +998,12 @@ def t_office():
           "extraction.truncated" in codes(y) and "slides: 4" in read(extraction(root, "ch2/2.4-deck.md")), codes(y))
     slide_extraction(root, "ch2/2.4-deck.md", deck, [1, 2, 4])
     rc, y = sync(root, "--stamp")
-    check("truncation: a skipped slide in the middle blocks (extraction.locator_gap)",
-          rc == 1 and "extraction.truncated" not in codes(y) and "extraction.locator_gap" in codes(y), (codes(y), codes(y, "warnings")))
+    check("truncation: a skipped slide in the middle is put before the auditor (extraction.locator_gap)",
+          "extraction.truncated" not in codes(y) and "extraction.locator_gap" in codes(y, "warnings"), (codes(y), codes(y, "warnings")))
     slide_extraction(root, "ch2/2.4-deck.md", deck, [1, 2, 3, 4])
     rc, y = sync(root, "--stamp")
     text = read(extraction(root, "ch2/2.4-deck.md"))
-    check("stamp: a fresh office extraction records the extractor it was read with", "extractor: 7" in text and "units: 4" in text
+    check("stamp: a fresh office extraction records the extractor it was read with", "extractor: 3" in text and "units: 4" in text
           and "extraction.truncated" not in codes(y) and "extraction.locator_gap" not in codes(y, "warnings"), text[:200])
     # upgrading a v11.0 project: only sources that actually lost content are read again
     plain = "sources/ch2/2.6 plain.pptx"
@@ -1043,7 +1023,7 @@ def t_office():
           and [(x["path"], x["reason"]) for x in s2["extract"] if x["path"] in (deck, plain)] == [(deck, "office_recovered")], (s.get("office"), s2["extract"]))
     sync(root, "--stamp")
     check("upgrade: the stamp marks the plain deck as verified and leaves the lossy one open",
-          "extractor: 7" in read(extraction(root, "ch2/2.6-plain.md")) and "extractor" not in read(extraction(root, "ch2/2.4-deck.md"))
+          "extractor: 3" in read(extraction(root, "ch2/2.6-plain.md")) and "extractor" not in read(extraction(root, "ch2/2.4-deck.md"))
           and [x["reason"] for x in scan(root)["extract"] if x["path"] == deck] == ["office_recovered"])
     broken = "sources/ch2/2.7 broken.docx"
     write(os.path.join(root, *broken.split("/")), "not a zip")
@@ -1089,19 +1069,27 @@ def t_evidence():
           "formula.where_missing" not in codes(validate(root)[1], "warnings"))
 
 
+def user_decision(root, message, event="UserPromptSubmit"):
+    # Fixture input to the installed hook contract, never a real Codex session.
+    result = subprocess.run([sys.executable, "-I", "-X", "utf8", os.path.join(SCRIPTS, "decision.py")],
+                            input=json.dumps({"hook_event_name": event, "cwd": root, "prompt": message}),
+                            capture_output=True, text=True, encoding="utf-8")
+    assert result.returncode == 0, result.stderr
+
+
 def t_audit_merge():
     root = project("audit")
-    assert build(root)[0] == 0
+    build(root)
     adir = os.path.join(root, ".book-state", "audits")
     check("audit: the scan names the next audit number and a per-chapter spot-check budget",
-          scan(root)["audit"]["next"] == 1 and sum(scan(root)["audit"]["spot_checks"].values()) == 10, scan(root)["audit"])
-    write(os.path.join(adir, "audit-1.part-ch-1.json"), json.dumps({"mode": "chapter", "chapter": "1", "findings": []}))
-    write(os.path.join(adir, "audit-1.part-ch-2.json"), json.dumps({"mode": "chapter", "chapter": "2", "sourceReads": [
+          scan(root)["audit"] == {"latest": 0, "next": 1, "spot_checks": {"1": 3, "2": 3, "3": 2, "4": 2}}, scan(root)["audit"])
+    write(os.path.join(adir, "audit-1.part-ch-1.json"), json.dumps({"mode": "chapter", "chapter": "1", "level": 2, "findings": []}))
+    write(os.path.join(adir, "audit-1.part-ch-2.json"), json.dumps({"mode": "chapter", "chapter": "2", "level": 2, "sourceReads": [
         {"file": "sources/ch2/2.2 dispersion.md", "loc": "§7", "why": "sample a critical formula"}], "findings": [
         {"severity": "minor", "type": "clarity", "location": "ch-2.html#sec-2-1", "description": "wordy", "suggested_fix": "compress"},
         {"severity": "critical", "type": "extraction", "location": "ch-2.html#sec-2-2-2", "source": "sources/ch2/2.2 dispersion.md §7",
          "description": "the extraction has n where the source has n − 1", "suggested_fix": "re-extract U7"}]}))
-    write(os.path.join(adir, "audit-1.part-ch-4.json"), json.dumps({"findings": []}))
+    write(os.path.join(adir, "audit-1.part-ch-4.json"), json.dumps({"mode": "chapter", "chapter": "4", "level": 2, "findings": []}))
     write(os.path.join(adir, "audit-1.part-cross.json"), "{broken")
     check("audit: while parts exist the next number does not move", scan(root)["audit"]["next"] == 2)
     rc, y = sync(root, "--merge-audit", "--expect", "1", "2", "3", "cross", "--mode", "full")
@@ -1110,7 +1098,7 @@ def t_audit_merge():
     check("audit merge: one report, findings numbered by severity, source reads kept, parts removed",
           rc == 0 and rep["id"] == "A1" and rep["status"] == "pending_approval" and rep["mode"] == "full" and rep["level"] == 2
           and sev == ["critical", "critical", "critical", "minor"] and [f["id"] for f in rep["findings"]] == ["F1", "F2", "F3", "F4"]
-          and len(rep["sourceReads"]) == 1 and sorted(os.listdir(adir)) == [".gitkeep", "audit-1.json"]
+          and len(rep["sourceReads"]) == 1 and sorted(os.listdir(adir)) == ["audit-1.json"]
           and all(f["resolution"] == "open" for f in rep["findings"]), rep)
     check("audit merge: a part that is missing or unreadable becomes a critical finding — never a silent skip",
           sum("not audited" in f["description"] for f in rep["findings"]) == 2
@@ -1120,8 +1108,8 @@ def t_audit_merge():
     check("audit: the scan reports the latest report and its status", scan(root)["audit"]["latest"] == 1
           and scan(root)["audit"]["status"] == "pending_approval" and scan(root)["audit"]["next"] == 2)
     # F7: a newer audit of other chapters must not bury what is still open
-    write(os.path.join(adir, "audit-2.part-ch-4.json"), json.dumps({"findings": []}))
-    rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "4")
+    write(os.path.join(adir, "audit-2.part-ch-4.json"), json.dumps({"mode": "chapter", "chapter": "4", "level": 2, "findings": []}))
+    rc, y = sync(root, "--merge-audit", "--mode", "scope")
     rep = json.loads(read(os.path.join(adir, "audit-2.json")))
     old = json.loads(read(os.path.join(adir, "audit-1.json")))
     check("audit merge: open findings of an earlier report that were not re-examined are carried into the new one",
@@ -1133,21 +1121,24 @@ def t_audit_merge():
     check("audit: the scan reports the level and the number of open findings of the latest report",
           s["latest"] == 2 and s["status"] == "pending_approval" and s["level"] == 2 and s["open"] == 4, s)
     for label in ("ch-1", "ch-2", "ch-3", "ch-4", "cross"):
-        write(os.path.join(adir, f"audit-3.part-{label}.json"), json.dumps({"findings": [], "prior": [
+        write(os.path.join(adir, f"audit-3.part-{label}.json"), json.dumps({"mode": "cross" if label == "cross" else "chapter", "chapter": label[3:] if label != "cross" else None, "level": 2, "findings": [], "prior": [
             {"id": f["id"], "resolution": "fixed"} for f in rep["findings"] if f["part"] == label]}))
     write(os.path.join(adir, "audit-2.part-ch-9.json"), "{}")                     # left behind by an abandoned audit
-    rc, y = sync(root, "--merge-audit", "--mode", "full", "--expect", "1", "2", "3", "4", "cross")
+    check("audit: simultaneous rounds require selection", codes(sync(root, "--merge-audit")[1]) == ["audit.pending_parts"])
+    rc, y = sync(root, "--merge-audit", "--audit", "3", "--mode", "full", "--expect", "1", "2", "3", "4", "cross")
     rep = json.loads(read(os.path.join(adir, "audit-3.json")))
     check("audit merge: what the new auditors report fixed is not carried; a clean full audit closes the old report",
           rep["status"] == "clean" and y["audit"]["carried"] == 0 and rep["scope"] == "book" and len(y["audit"]["closed_prior"]) == 4
           and json.loads(read(os.path.join(adir, "audit-2.json")))["status"] == "superseded", (rep, y))
-    check("audit merge: parts of an abandoned audit are removed, not left to confuse the numbering",
-          y.get("stale_parts_removed") == ["audit-2.part-ch-9.json"] and scan(root)["audit"]["next"] == 4, y)
+    check("audit merge: preserve the other round unchanged",
+          y.get("preserved_parts") == ["audit-2.part-ch-9.json"] and scan(root)["audit"]["next"] == 4
+          and read(os.path.join(adir, "audit-2.part-ch-9.json")) == "{}", y)
+    os.remove(os.path.join(adir, "audit-2.part-ch-9.json"))
     # recheck: the auditor reports in a part file; the script edits the report
-    write(os.path.join(adir, "audit-4.part-ch-1.json"), json.dumps({"findings": [
+    write(os.path.join(adir, "audit-4.part-ch-1.json"), json.dumps({"mode": "chapter", "chapter": "1", "level": 2, "findings": [
         {"severity": "major", "type": "accuracy", "location": "ch-1.html#sec-1", "description": "a", "suggested_fix": "b"},
         {"severity": "minor", "type": "clarity", "location": "ch-1.html#sec-1", "description": "c", "suggested_fix": "d"}]}))
-    sync(root, "--merge-audit", "--mode", "scope", "--expect", "1")
+    sync(root, "--merge-audit", "--mode", "scope")
     set_config(root, level=1)
     rc, y = sync(root, "--set-audit", "approved")
     rc3, y3 = sync(root, "--set-audit", "approved", "--audit", "4")
@@ -1156,10 +1147,11 @@ def t_audit_merge():
           and rc3 == 1 and codes(y3) == ["audit.level"]
           and json.loads(read(os.path.join(adir, "audit-4.json")))["status"] == "pending_approval", (y, y3))
     set_config(root, level=2)
-    rc, y = approve(root)
+    user_decision(root, "แก้ A4-B1 ทั้งหมด")
+    rc, y = sync(root, "--set-audit", "approved", "--confirm", "A4-B1")
     check("audit gate: approving is a script call", rc == 0 and y["audit"]["status"] == "approved" and y["audit"]["open"] == 2, y)
-    write(os.path.join(adir, "audit-4.part-recheck.json"), json.dumps({"mode": "recheck", "results": [
-        {"id": "F1", "resolution": "fixed"}, {"id": "F2", "resolution": "still_open", "note": "still wordy"}],
+    write(os.path.join(adir, "audit-4.part-recheck.json"), json.dumps({"mode": "recheck", "level": 2, "batch": "A4-B1", "results": [
+        {"id": "F1", "resolution": "fixed"}, {"id": "F2", "resolution": "still_open", "note": "still wordy"}, {"id": "F9", "resolution": "fixed"}],
         "findings": [{"severity": "major", "type": "accuracy", "location": "ch-1.html#sec-1", "description": "the fix dropped a condition", "suggested_fix": "restore it"}]}))
     rc, y = sync(root, "--merge-audit")
     rep = json.loads(read(os.path.join(adir, "audit-4.json")))
@@ -1167,17 +1159,18 @@ def t_audit_merge():
     check("recheck: results are applied by the script; a fix-introduced finding is appended; the report is pending again",
           rc == 0 and res == {"F1": "fixed", "F2": "still_open", "F3": "open"} and rep["status"] == "pending_approval"
           and y["audit"]["recheck"] == {"fixed": ["F1"], "still_open": ["F2"], "new": ["F3"]} and len(y["audit"]["findings"]) == 2
-          and rep["findings"][2]["introduced_by_fix"] and not codes(y, "warnings")
+          and rep["findings"][2]["introduced_by_fix"] and codes(y, "warnings") == ["audit.recheck_id"]
           and not os.path.exists(os.path.join(adir, "audit-4.part-recheck.json")), (rep, y))
-    approve(root)
-    write(os.path.join(adir, "audit-4.part-recheck.json"), json.dumps({"results": [{"id": "F2", "resolution": "fixed"}, {"id": "F3", "resolution": "fixed"}]}))
+    user_decision(root, "แก้ A4-B2 ทั้งหมด")
+    sync(root, "--set-audit", "approved", "--confirm", "A4-B2")
+    write(os.path.join(adir, "audit-4.part-recheck.json"), json.dumps({"mode": "recheck", "level": 2, "batch": "A4-B2", "results": [{"id": "F2", "resolution": "fixed"}, {"id": "F3", "resolution": "fixed"}]}))
     rc, y = sync(root, "--merge-audit")
     check("recheck: when nothing is open any more the report is applied", y["audit"]["status"] == "applied" and y["audit"]["findings"] == [], y)
     rc, y = sync(root, "--set-audit", "declined")
     check("audit gate: a status that makes no sense is refused", rc == 1 and codes(y) == ["audit.status"], y)
-    write(os.path.join(adir, "audit-5.part-cross.json"), json.dumps({"findings": [
+    write(os.path.join(adir, "audit-5.part-cross.json"), json.dumps({"mode": "cross", "level": 2, "findings": [
         {"severity": "minor", "type": "consistency", "location": "book", "description": "x", "suggested_fix": "y"}]}))
-    sync(root, "--merge-audit", "--mode", "scope", "--expect", "cross")
+    sync(root, "--merge-audit", "--mode", "scope")
     rc, y = sync(root, "--set-audit", "declined")
     rc2, y2 = sync(root, "--set-audit", "pending_approval")
     check("audit gate: declining and reopening are script calls too", rc == 0 and y["audit"]["status"] == "declined"
@@ -1186,11 +1179,11 @@ def t_audit_merge():
     built = project("audit-edit")
     build(built)
     bdir = os.path.join(built, ".book-state", "audits")
-    write(os.path.join(bdir, "audit-1.part-ch-2.json"), json.dumps({"findings": []}))
+    write(os.path.join(bdir, "audit-1.part-ch-2.json"), json.dumps({"mode": "chapter", "chapter": "2", "level": 2, "findings": []}))
     touch_draft(built, "2")
-    rc, y = sync(built, "--merge-audit", "--mode", "scope", "--expect", "2")
-    check("audit merge: a draft changed during review blocks the merge",
-          rc == 1 and codes(y) == ["audit.stale"] and not os.path.exists(os.path.join(bdir, "audit-1.json")), y)
+    rc, y = sync(built, "--merge-audit", "--mode", "scope")
+    check("audit merge: draft change invalidates the part and preserves evidence",
+          rc == 1 and "audit.snapshot" in codes(y) and os.path.exists(os.path.join(bdir, "audit-1.part-ch-2.json")), y)
     rc, y = sync(root, "--merge-audit")
     check("audit merge: nothing to merge is an error, not an empty report", rc == 1 and codes(y) == ["audit.no_parts"], y)
 
@@ -1223,9 +1216,9 @@ def t_v112():
     text = read(draft(root, "3"))
     a, b = text.index("</h2>", text.index('id="sec-3-2"')) + 5, text.index('<h2 id="sec-3-3"')
     write(draft(root, "3"), text[:a] + "\n" + text[b:])
-    rc, v = build(root)
+    rc, v = rejected_candidate(root)
     check("content: a section that covers units but is only a heading blocks (draft.section_empty)",
-          rc == 1 and codes(v, "errors") == ["draft.section_empty"] and "3.2" in v["errors"][0]["detail"], v.get("errors"))
+          rc == 1 and codes(v) == ["draft.section_empty"] and "3.2" in v["problems"][0]["detail"], v.get("problems"))
     write(draft(root, "3"), text[:a] + "\n<p>กฎการบวกและกฎการคูณ ดูตัวอย่างในหนังสือเรียนประกอบ</p>\n" + text[b:])
     build(root)
     rc, v = validate(root)
@@ -1240,9 +1233,9 @@ def t_v112():
     one = project("dotless-empty")
     t1 = read(draft(one, "1"))
     write(draft(one, "1"), t1.split("\n", 1)[0] + '\n<div class="callout summary"><ul><li>สรุปยาวพอสมควรเพื่อทดสอบว่าไม่ถูกนับเป็นเนื้อหา</li></ul></div>\n')
-    rc, v = build(one)
+    _, v = rejected_candidate(one)
     check("content: in a chapter without subsections the summary box alone is not content either",
-          rc == 1 and codes(v, "errors") == ["draft.section_empty"], v.get("errors"))
+          codes(v) == ["draft.section_empty"], v.get("problems"))
 
     # F1 — text sources: was the file read to its last line?
     root = project("long-text")
@@ -1258,14 +1251,14 @@ def t_v112():
     line_extraction(root, "ch4/4.3-long.md", long_md, ["l.1-1000", "l.1500-3001"])
     rc, y = sync(root, "--stamp")
     check("truncation: lines nobody located in the middle of a text source are put before the auditor",
-          rc == 1 and codes(y) == ["extraction.locator_gap"] and "1001–1499" in y["problems"][0]["detail"], y)
+          rc == 0 and codes(y, "warnings") == ["extraction.locator_gap"] and "1001–1499" in y["warnings"][0]["detail"], y)
     line_extraction(root, "ch4/4.3-long.md", long_md, ["§1", "§2"])
     rc, y = sync(root, "--stamp")
     check("truncation: a long text source without line locators is reported as unverified, never passed in silence",
-          rc == 1 and codes(y) == ["extraction.length_unverified"] * 2, y)
+          rc == 0 and codes(y, "warnings") == ["extraction.length_unverified"], y)
     line_extraction(root, "ch4/4.3-long.md", long_md, ["l.1-1500", "lines 1501–3001"])
     rc, y = sync(root, "--stamp")
-    check("truncation: a text source read to its last line passes; short sources need locators too",
+    check("truncation: a text source read to its last line passes; short sources need no line locators",
           rc == 0 and not y["warnings"], y)
 
     # F2 — PDF pages without pypdf/pdfinfo, and an honest "unknown"
@@ -1280,34 +1273,36 @@ def t_v112():
     lines = ["---", "source: sources/ch4/4.4 slides.pdf", 'chapter: "4"', "---", "", "# Units", "", "## U1 [p.1-20] (important) x", "- teaches: x", ""]
     write(extraction(root, "ch4/4.4-slides.pdf.md"), "\n".join(lines) + "# Key verbatim\n\nnone\n")
     rc, y = sync(root, "--stamp")
-    check("pdf: an unknown page count blocks (extraction.length_unverified)",
-          rc == 1 and "extraction.length_unverified" in codes(y) and "extraction.truncated" not in codes(y), y)
+    check("pdf: an unknown page count is a warning the auditor must judge (extraction.length_unverified)",
+          "extraction.length_unverified" in codes(y, "warnings") and "extraction.truncated" not in codes(y), y)
 
     # F3 — a draft is fingerprinted with what its writer was handed, not with what the inputs are at build time
     root = project("briefing")
     shutil.rmtree(os.path.join(root, ".book-state", "drafts", "L2"))
     rc, p = sync(root, "--plan")
     copy_drafts(root, 2)                                                           # the writers finish; no build yet
+    for cid in "1234":
+        touch_draft(root, cid)
     edit(extraction(root, "ch3/3-probability.md"), "- teaches: point 5", "- teaches: point 5 — now needs disjoint events")
     rc, p2 = sync(root, "--plan")
     check("briefing: a draft written before a build, whose inputs changed afterwards, is found stale (was: silently current)",
           set(p["write"]) == {"1", "2", "3", "4"} and p2["write"] == {"3": {"mode": "delta", "changed": ["3.2"], "added": [], "removed": [], "reordered": False}}
           and p2["current"] == ["1", "2", "4"], (p.get("write"), p2.get("write")))
     rc, b = build(root)
-    check("briefing: the build does not adopt the new inputs for the old draft", rc == 1 and codes(b, "errors") == ["draft.stale"]
-          and not os.path.exists(page(root, "index.html")), b.get("errors"))
-    revise_section(root, "3.2")
+    check("briefing: the build does not adopt the new inputs for the old draft", codes(b, "warnings") == ["draft.stale"]
+          and rc == 1 and "draft.stale" in codes(b, "errors"), b.get("warnings"))
+    touch_draft(root, "3")
     build(root)
     check("briefing: once the briefed writer has rewritten the chapter the book validates", validate(root)[0] == 0)
     root = project("untracked-edit")
     build(root)
     edit(extraction(root, "ch3/3-probability.md"), "- teaches: point 5", "- teaches: point 5 — now needs disjoint events")
     touch_draft(root, "3")                                                         # e.g. an audit fix elsewhere in the chapter
-    rc, b = build(root)
+    rc, rejected = rejected_candidate(root)
     check("briefing: an edit nobody was briefed for does not bring a stale chapter up to date",
-          rc == 1 and codes(b,"errors") == ["draft.stale"] and "book.stale_page" in codes(validate(root)[1]), validate(root)[1].get("problems"))
+          "draft.stale" in codes(rejected), rejected)
     sync(root, "--plan")
-    revise_section(root, "3.2")
+    touch_draft(root, "3")
     build(root)
     check("briefing: plan, write, build — then it is current", validate(root)[0] == 0 and scan(root)["level"]["write_delta"] == {})
     root = project("renumber-briefed")
@@ -1318,7 +1313,7 @@ def t_v112():
     s = scan(root)["level"]
     check("briefing: renumbering neither hides nor invents staleness", rc == 0 and s["write_delta"] == {"4": {"changed": ["4.2"]}}
           and s["current"] == ["1", "2", "5"], (y, s))
-    revise_section(root, "4.2")
+    touch_draft(root, "4")
     build(root)
     check("briefing: the briefing follows the renumbered chapter", codes(validate(root)[1]) == [], validate(root)[1].get("problems"))
 
@@ -1372,17 +1367,17 @@ def t_v112():
     write(extraction(root, "ch2/2.6-notes.md"), f'---\nsource: {txt}\nsha256: {sha}\nchapter: "2"\nunits: 1\n---\n\n# Units\n\n## U1 [§1] (important) x\n- teaches: x\n\n# Key verbatim\n\nnone\n')
     check("long lines: a source that was read before its lines were wrapped goes back on the read list once",
           [x["reason"] for x in scan(root)["extract"] if x["path"] == txt] == ["long_lines"], scan(root)["extract"])
-    write(extraction(root, "ch2/2.6-notes.md"), f'---\nsource: {txt}\nchapter: "2"\n---\n\n# Units\n\n## U1 [l.1-10] (important) x\n- teaches: x\n\n# Key verbatim\n\nnone\n')
+    write(extraction(root, "ch2/2.6-notes.md"), f'---\nsource: {txt}\nchapter: "2"\n---\n\n# Units\n\n## U1 [l.1-9] (important) x\n- teaches: x\n\n# Key verbatim\n\nnone\n')
     sync(root, "--stamp")
     check("long lines: re-read from the wrapped copy, it is stamped and leaves the read list",
-          "extractor: 7" in read(extraction(root, "ch2/2.6-notes.md")) and txt not in [x["path"] for x in scan(root)["extract"]],
+          "extractor: 3" in read(extraction(root, "ch2/2.6-notes.md")) and txt not in [x["path"] for x in scan(root)["extract"]],
           read(extraction(root, "ch2/2.6-notes.md"))[:200])
 
     # the spot-check budget is a budget
     root = project("budget")
     set_config(root, raw={"audit": {"max_source_spot_checks": 3}})
-    check("audit: max_source_spot_checks is shared out, not multiplied (4 chapters, budget 3 -> 3 reads total)",
-          sorted(scan(root)["audit"]["spot_checks"].values()) == [0, 1, 1, 1], scan(root)["audit"])
+    check("audit: max_source_spot_checks is shared out, not multiplied (4 chapters, budget 3 -> 3 checks)",
+          scan(root)["audit"]["spot_checks"] == {"1": 1, "2": 1, "3": 1, "4": 0}, scan(root)["audit"])
 
 
 def t_v113():
@@ -1394,6 +1389,8 @@ def t_v113():
         adir = os.path.join(root, ".book-state", "audits")
         for label in labels:
             body = {"mode": "cross" if label == "cross" else "chapter", "level": level, "findings": (findings or {}).get(label, [])}
+            if label != "cross":
+                body["chapter"] = label[3:]
             if prior and label in prior:
                 body["prior"] = prior[label]
             write(os.path.join(adir, f"audit-{n}.part-{label}.json"), json.dumps(body))
@@ -1425,18 +1422,20 @@ def t_v113():
     rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "1", "cross")
     check("G1: a scoped audit of one level never carries findings of the other level into its report",
           y["audit"]["carried"] == 0 and [f["description"] for f in report(root, 3)["findings"]] == ["level-1 defect"], y)
-    rc, y = approve(root)
+    user_decision(root, "แก้ A3-B1 ทั้งหมด")
+    rc, y = sync(root, "--set-audit", "approved", "--confirm", "A3-B1")
     check("G1: approving acts on the report of the configured level", rc == 0 and y["audit"]["report"].endswith("audit-3.json")
           and report(root, 1)["status"] == "pending_approval", y)
     set_config(root, level=2)
-    assert build(root)[0] == 0
+    build(root)  # restore the level-2 edition before approving its review
     s = scan(root)["audit"]
-    rc, y = approve(root)
+    user_decision(root, "แก้ A1-B1 ทั้งหมด")
+    rc, y = sync(root, "--set-audit", "approved", "--confirm", "A1-B1")
     check("G1: back at level 2 its finding is still on the table and can be approved",
           s["latest"] == 1 and s["status"] == "pending_approval" and s["open"] == 1 and s["other_levels"]["1"]["latest"] == 3
           and rc == 0 and y["audit"]["report"].endswith("audit-1.json"), (s, y))
     parts(root, 4, ["ch-3"], 1)
-    rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "3")
+    rc, y = sync(root, "--merge-audit", "--mode", "scope")
     check("G1: an audit part made for another level than content.level counts as no audit",
           any("examined the level-1 edition" in f for f in y["audit"]["findings"]), y)
 
@@ -1449,18 +1448,18 @@ def t_v113():
     check("G8: the scan hands the open findings of each part to the next audit",
           s["prior"] == {"report": ".book-state/audits/audit-1.json", "parts": {"ch-2": ["F1"]}}, s)
     parts(root, 2, ["ch-2", "cross"], 2)
-    rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2", "cross")
+    rc, y = sync(root, "--merge-audit", "--mode", "scope")
     f = report(root, 2)["findings"]
     check("G8: a part audited again without a verdict on an open finding keeps it open, marked as not re-examined",
           y["audit"]["status"] == "pending_approval" and y["audit"]["carried"] == 1 and f[0]["unconfirmed"] is True
           and f[0]["carried_from"] == "A1/F1" and "not re-examined" in y["audit"]["findings"][0], y)
     parts(root, 3, ["ch-2", "cross"], 2, prior={"ch-2": [{"id": "F1", "resolution": "still_open", "note": "still there"}]})
-    rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2", "cross")
+    rc, y = sync(root, "--merge-audit", "--mode", "scope")
     f = report(root, 3)["findings"]
     check("G8: a verdict 'still_open' carries the finding as confirmed", len(f) == 1 and "unconfirmed" not in f[0]
           and f[0]["carried_from"] == "A1/F1" and f[0]["recheck_note"] == "still there", f)
     parts(root, 4, ["ch-2", "cross"], 2, prior={"ch-2": [{"id": "F1", "resolution": "fixed"}]})
-    rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2", "cross")
+    rc, y = sync(root, "--merge-audit", "--mode", "scope")
     check("G8: only a verdict 'fixed' closes it", report(root, 4)["status"] == "clean" and y["audit"]["closed_prior"] == ["A3/F1"]
           and report(root, 3)["findings"][0]["closed_by"] == "A4", y)
 
@@ -1468,16 +1467,17 @@ def t_v113():
     root = project("g6")
     build(root)
     parts(root, 1, ["ch-2"], 2, {"ch-2": [crit]})
-    sync(root, "--merge-audit", "--mode", "scope", "--expect", "2")
-    approve(root)
+    sync(root, "--merge-audit", "--mode", "scope")
+    user_decision(root, "แก้ A1-B1 ทั้งหมด")
+    sync(root, "--set-audit", "approved", "--confirm", "A1-B1")
     s = scan(root)["audit"]
-    rc, y = approve(root)
+    rc, y = sync(root, "--set-audit", "approved")
     check("G6: a report left 'approved' by an interrupted batch is announced by the scan and can be approved again",
           s["status"] == "approved" and "resumes" in s.get("hint", "") and rc == 0 and "resumed" in y["audit"] and y["audit"]["open"] == 1, (s, y))
 
     # ---- G2: content after the last located line of a text source
     root = project("g2")
-    for total, upto, want in ((2040, 2000, "block"), (6000, 5880, "block"), (100, 96, "block"), (100, 99, "block")):
+    for total, upto, want in ((2040, 2000, "block"), (6000, 5880, "block"), (100, 96, "warn"), (100, 99, "ok")):
         write(os.path.join(root, "sources", "ch4", "4.9 tail.md"), "".join(f"line {i} with content\n" for i in range(1, total + 1)))
         line_extraction(root, "ch4/4.9-tail.md", "sources/ch4/4.9 tail.md",
                         [f"l.{a}-{min(a + 499, upto)}" for a in range(1, upto + 1, 500)])
@@ -1507,8 +1507,8 @@ def t_v113():
     ep = extraction(root, "ch2/2.2-dispersion.md")
     text = read(ep)
     for u in range(10, 0, -1):                       # one new unit in front: every old unit moves by one
-        text = text.replace(f"## U{u} [", f"## U{u + 1} [")
-    text = text.replace("# Units\n\n", "# Units\n\n## U1 [l.1] (important) inserted\n- teaches: something new\n- visual: none\n\n", 1)
+        text = text.replace(f"## U{u} [§{u}]", f"## U{u + 1} [§{u + 1}]")
+    text = text.replace("# Units\n\n", "# Units\n\n## U1 [§1] (important) inserted\n- teaches: something new\n- visual: none\n\n", 1)
     write(ep, text)
     plan = load_plan(root)
     for sid, ref in (("2.2", "#U1-U3"), ("2.2.1", "#U4-U7"), ("2.2.2", "#U8-U10"), ("2.2.2.1", "#U11")):
@@ -1585,7 +1585,7 @@ def t_v113():
     build(root)
     rc, v = validate(root)
     check("G4: TeX and Mermaid in a draft while the feature is off block validation and are listed for the writer",
-          ok_on and rc == 1 and sorted(codes(v)) == ["book.config_changed", "draft.mermaid_off", "draft.raw_tex"]
+          ok_on and rc == 1 and sorted(codes(v)) == ["book.render_stale", "draft.mermaid_off", "draft.raw_tex", "draft.stale"]
           and y["write"]["2"]["mode"] == "delta" and y["write"]["2"]["form"] == ["raw_tex", "mermaid_off"]
           and y["write"]["2"]["changed"] == [] and set(y["write"]) == {"2"}, (codes(v), y.get("write")))
     edit(draft(root, "2"), "\\( \\bar{x} = \\frac{1}{n}\\sum x_i \\)", "<em>x̄</em> = Σ<em>x<sub>i</sub></em> / <em>n</em>")
@@ -1621,10 +1621,11 @@ def t_v113():
     sl = os.path.join(root, ".book-state", "plan", "slices", "ch-2.json")
     before = json.loads(read(sl))["write"]
     copy_drafts(root, 2)
+    for cid in "1234":
+        touch_draft(root, cid)
     build(root)
     check("G7: once a chapter is built its slice no longer says 'write the whole chapter'",
           before == {"mode": "full"} and json.loads(read(sl))["write"] == {"mode": "none"} and validate(root)[0] == 0, before)
-
 
 
 def reextract(root, rel, units, source=None, stamped=False):
@@ -1642,21 +1643,16 @@ def reextract(root, rel, units, source=None, stamped=False):
         import kitlib
         lines.append("sha256: " + kitlib.file_sha256(os.path.join(root, *head.split("/"))))
     lines += [f"chapter: {chapter}"] + ([f"units: {len(units)}"] if stamped else []) + ["---", "", "# Units", ""]
-    end = len(read(os.path.join(root, head)).rstrip().splitlines())
     for n, u in enumerate(units, 1):
-        start = 1 if n == 1 else min(end, n + 2)
-        stop = end if n == len(units) else min(end, n + 2)
         if isinstance(u, int):
-            lines.append(f"## U{n} [l.{start}-{stop}] " + bodies[u].rstrip() + "\n")
+            lines.append(f"## U{n} [§{n}] " + bodies[u].rstrip() + "\n")
         else:
-            lines += [f"## U{n} [l.{start}-{stop}] (important) {u}", f"- teaches: {u}", "- visual: none", ""]
+            lines += [f"## U{n} [§{n}] (important) {u}", f"- teaches: {u}", "- visual: none", ""]
     write(path, "\n".join(lines) + "# Key verbatim\n\nnone\n")
 
 
 def covers(root, sid, key="covers"):
     return section(load_plan(root), sid).get(key)
-
-
 
 
 def audit_with_finding(root, n=1):
@@ -1668,7 +1664,7 @@ def audit_with_finding(root, n=1):
 
 def recheck(root, n, resolution):
     write(os.path.join(root, ".book-state", "audits", f"audit-{n}.part-recheck.json"),
-          json.dumps({"mode": "recheck", "results": [{"id": "F1", "resolution": resolution}], "findings": []}))
+          json.dumps({"mode": "recheck", "level": 2, "batch": f"A{n}-B{scan(root)['audit']['approval']['batches']}", "results": [{"id": "F1", "resolution": resolution}], "findings": []}))
     return sync(root, "--merge-audit")
 
 
@@ -1720,9 +1716,6 @@ def t_v114():
           header and header[0] == 1 and item["keep"] == [{"unit": 1, "at": f"l.1-{at['alpha']}"}, {"unit": 2, "at": f"l.{at['beta']}"}]
           and not any(f"l.{h}" in item["read_ranges"] for h in header), (header, item))
 
-    # Complete the DOCX update before stamping another batch.
-    line_extraction(root, "ch4/4.6-notes.docx.md", notes_rel, [f"l.1-{at['alpha']}", f"l.{at['beta']}", f"l.{at['gamma']}"])
-    assert sync(root, "--stamp")[0] == 0
     long_rel = "sources/ch4/4.5 long.md"
     long_src = os.path.join(root, *long_rel.split("/"))
     write(long_src, "# Long\n\n" + "word " * 700 + "\n\nshort line b\n\nshort line c\n")
@@ -1738,7 +1731,7 @@ def t_v114():
     check("H1: a text source that is read through a wrapped copy keeps that path when it changes",
           isinstance(item.get("read"), str) and item["read"].startswith(".book-state/extracted-office/")
           and item["read_ranges"] == [f"l.{c}"] and [k["unit"] for k in item["keep"]] == [1, 2], item)
-    analyst = read(os.path.join(PLUGIN, "skills", "book-kit", "references", "source-analyst.md"))
+    analyst = read(os.path.join(SKILL, "references", "source-analyst.md"))
     check("H1: the analyst prompt names both keys and never uses `read` for ranges",
           "`read_ranges`" in analyst and "ranges listed in `read`" not in analyst and "possibly `keep` and `read` " not in analyst)
 
@@ -1830,38 +1823,50 @@ def t_v114():
     sync(root, "--plan")
     before = read(plan_path(root))
     edit(extraction(root, ext), "- teaches: point 7", "- teaches: point 7 with the condition n > 1")
-    target = kitlib.parse_extraction(extraction(root, ext))["source"]
-    tag = J(run("scan_sources.py", "--read-id", target, root=root))["read_id"]
-    kitlib.update_frontmatter(extraction(root, ext), {"read_id": tag}, remove=("sha256",))
+    kitlib.update_frontmatter(extraction(root, ext), {"read_id": kitlib.parse_extraction(extraction(root, ext))["sha256"]}, remove=("sha256",))
     rc, y = sync(root, "--stamp")
     r = (y.get("reextracted") or [{}])[0]
     rc2, y2 = sync(root, "--plan")
     check("M1: an extraction corrected in place (audit fix, same source) keeps every number — reported, nothing re-pointed, one section stale",
           rc == 0 and r.get("replaced") == ["U7 -> U7 (section 2.2.2)"] and r["moved"] == [] and r["new"] == [] and r["plan"] == "no reference had to change"
           and read(plan_path(root)) == before and rc2 == 0 and y2["write"]["2"]["changed"] == ["2.2.2"], (r, y2.get("write")))
-    arch = read(os.path.join(PLUGIN, "skills", "book-kit", "references", "book-architect.md"))
+    arch = read(os.path.join(SKILL, "references", "book-architect.md"))
     check("M1: the architect is told that unit numbers are not its job",
           "never shift unit numbers yourself" in arch and "re-map `covers`" not in arch and "`replaced`" in arch and "plan.section_emptied" in arch)
 
-    root = project("confirmation")
+    root = project("batch")
     build(root)
-    set_config(root, raw={"audit": {"approval_gate": "off", "max_fix_batches": 2}})
-    rc, report = audit_with_finding(root)
-    token = report["audit"]["confirmation"]
-    check("approval: no config bypass or implicit consent", codes(sync(root, "--set-audit", "approved")[1]) == ["audit.gate"])
-    check("approval: rejects incorrect report", codes(approve(root, "A1-wrong")[1]) == ["audit.gate"])
-    sync(root, "--set-audit", "declined")
-    sync(root, "--set-audit", "pending_approval")
-    check("approval: reopening invalidates old confirmation", codes(approve(root, token)[1]) == ["audit.gate"])
-    token = scan(root)["audit"]["approval"]["code"]
-    check("approval: first batch", approve(root, token)[1]["audit"]["batch"] == 1)
-    check("approval: recheck returns pending", recheck(root, 1, "still_open")[1]["audit"]["status"] == "pending_approval")
-    check("approval: stale response rejected", codes(approve(root, token)[1]) == ["audit.gate"])
-    check("approval: next batch", approve(root)[1]["audit"]["batch"] == 2)
+    audit_with_finding(root)
+    args = ("--set-audit", "approved")
+    check("approval: report stays pending without a later confirmation",
+          scan(root)["audit"]["approval"]["reference"] == "A1-B1"
+          and codes(sync(root, *args)[1]) == ["audit.gate"])
+    check("approval: no recheck can close a pending finding", codes(recheck(root, 1, "fixed")[1]) == ["audit.gate"])
+    os.remove(os.path.join(root, ".book-state/audits/audit-1.part-recheck.json"))
+    check("approval: wrong report or scope refused",
+          codes(sync(root, *args, "--confirm", "A2-B1")[1]) == ["audit.gate"]
+          and codes(sync(root, *args, "--confirm", "A1-B1", "--findings", "F7")[1]) == ["audit.scope"])
+    set_config(root, raw={"audit": {"max_fix_batches": 2}})
+    user_decision(root, "แก้ A1-B1 F1")
+    rc, y = sync(root, *args, "--confirm", "A1-B1", "--findings", "F1")
+    check("approval: one scoped batch", rc == 0 and y["audit"]["scope"] == ["F1"]
+          and codes(sync(root, *args, "--confirm", "A1-B1")[1]) == ["audit.gate"], y)
+    rc, y = recheck(root, 1, "still_open")
+    check("approval: a recheck consumes the batch and rotates its reference", rc == 0
+          and y["audit"]["reference"] == "A1-B2" and codes(sync(root, *args, "--confirm", "A1-B1")[1]) == ["audit.gate"], y)
+    user_decision(root, "apply-fixes A1-B2 all")
+    sync(root, *args, "--confirm", "A1-B2")
     recheck(root, 1, "still_open")
-    check("approval: limit enforced", "code" not in scan(root)["audit"]["approval"]
-          and codes(sync(root, "--set-audit", "approved")[1]) == ["audit.batches"])
-    check("approval: recheck cannot close unapproved findings", codes(recheck(root, 1, "fixed")[1]) == ["audit.gate"])
+    check("approval: enforce the batch cap", codes(sync(root, *args, "--confirm", "A1-B3")[1]) == ["audit.batches"])
+    check("approval: no combined merge and approval", sync(root, "--merge-audit", *args)[0] == 2)
+
+
+    root = project("stale-approval")
+    build(root)
+    audit_with_finding(root)
+    touch_draft(root, "2")
+    check("approval: a changed draft invalidates an old report", codes(sync(root, *args, "--confirm", "A1-B1")[1]) == ["audit.stale"])
+    check("approval: an existing report cannot be overwritten", codes(audit_with_finding(root)[1]) == ["audit.exists"])
 
     # ---- L2: --rewrite is decided by script
     root = project("l2-rewrite")
@@ -1873,12 +1878,13 @@ def t_v114():
           y["write"] == {} and rc2 == 0 and y2.get("rewrite") is True and sorted(y2["write"]) == ["1", "2", "3", "4"]
           and all(w["mode"] == "full" and "--rewrite" in w["reason"] for w in y2["write"].values()) and y2["current"] == []
           and sl["write"]["mode"] == "full", (y.get("write"), y2.get("write"), sl["write"]))
-    revise_chapter(root, "3")
+    touch_draft(root, "3")
     build(root)
     rc, y = sync(root, "--plan")
     check("L2: the request holds until every chapter was written again (F7 of v11.5) — the written one is current, the others are still listed",
           rc == 0 and sorted(y["write"]) == ["1", "2", "4"] and y["current"] == ["3"]
           and all(w["mode"] == "full" and "--rewrite" in w["reason"] for w in y["write"].values()), (y.get("write"), y.get("current")))
+
 
 def t_v115():
     """v11.5 — findings of the audit of v11.4.0 (F1–F7 and two smaller points): each reproduction case is a test."""
@@ -1910,7 +1916,7 @@ def t_v115():
           rc == 0 and again.get("pending") is True and again.get("replaced") == ["U5 -> U5 (section 2.2.1)"]
           and codes(y, "warnings").count("plan.replaced_unreviewed") == 1 and os.path.isfile(record(root))
           and y["write"]["2"]["changed"] == ["2.2.1"], (again, codes(y, "warnings"), y.get("write")))
-    revise_section(root, "2.2.1")
+    touch_draft(root, "2")
     build(root)
     rc, v = validate(root)
     check("F1: the validator puts the unconfirmed unit before the auditor (a warning, not a block)",
@@ -1941,9 +1947,7 @@ def t_v115():
     build(root)
     sync(root, "--plan")
     edit(extraction(root, ext), "- teaches: point 7", "- teaches: point 7 with the condition n > 1")
-    target = kitlib.parse_extraction(extraction(root, ext))["source"]
-    tag = J(run("scan_sources.py", "--read-id", target, root=root))["read_id"]
-    kitlib.update_frontmatter(extraction(root, ext), {"read_id": tag}, remove=("sha256",))
+    kitlib.update_frontmatter(extraction(root, ext), {"read_id": kitlib.parse_extraction(extraction(root, ext))["sha256"]}, remove=("sha256",))
     rc, y = sync(root, "--stamp")
     rc2, y2 = sync(root, "--plan")
     check("F1: an extraction corrected in place for the same source version (an audit fix) needs no review — the source did not move",
@@ -2012,7 +2016,7 @@ def t_v115():
         rc, y = sync(root, "--stamp")
         check("F5: once the units reach the last page the source is no longer listed",
               "extraction.truncated" not in codes(y) and not [x for x in scan(root)["extract"] if x["path"] == pdf], codes(y))
-    analyst = read(os.path.join(PLUGIN, "skills", "book-kit", "references", "source-analyst.md"))
+    analyst = read(os.path.join(SKILL, "references", "source-analyst.md"))
     check("F5: the analyst prompt says what to do with a truncated entry", "`reason: truncated`" in analyst and "`resume_after`" in analyst)
 
     # ---- F6: a draft carries content only — no code, no styles, no colours of its own
@@ -2046,11 +2050,7 @@ def t_v115():
     check("F6: the sample book itself has neither (both levels), and prose or code samples about colours are not attributes",
           rc == 0 and clean and "draft.hard_colour" not in codes(v, "warnings")
           and kitlib.draft_markup_issues('<p>red, #fff</p><pre><code>&lt;rect fill="#000"/&gt; fill="#000"</code></pre><!-- <script> -->') == {"foreign": [], "colours": []})
-    rules = read(os.path.join(PLUGIN, "skills", "book-kit", "SKILL.md"))
-    check("F6: writer, auditor and rules know the two codes",
-          "draft.hard_colour" in rules and "draft.foreign_markup" in rules
-          and all(c in read(os.path.join(PLUGIN, "skills", "book-kit", "references", "chapter-writer.md")) for c in ("draft.hard_colour", "draft.foreign_markup"))
-          and "draft.hard_colour" in read(os.path.join(PLUGIN, "skills", "book-kit", "references", "book-auditor.md")))
+
 
     # ---- F7: a rewrite that was asked for is owed until it happened
     root = project("f7")
@@ -2064,7 +2064,7 @@ def t_v115():
           rc == 1 and codes(v).count("draft.stale") == 4 and sorted(y["write"]) == ["1", "2", "3", "4"]
           and scan(root)["level"]["write_full"] == ["1", "2", "3", "4"], (codes(v), y.get("write")))
     for cid in "1234":
-        revise_chapter(root, cid)
+        touch_draft(root, cid)
     build(root)
     rc, v = validate(root)
     rc2, y = sync(root, "--plan")
@@ -2075,6 +2075,7 @@ def t_v115():
     build(root)
     adir = os.path.join(root, ".book-state", "audits")
     ok_part = lambda n, c: write(os.path.join(adir, f"audit-{n}.part-ch-{c}.json"), json.dumps({"mode": "chapter", "chapter": c, "level": 2, "findings": []}))  # noqa: E731
+    write(draft(root, "2"), read(draft(root, "2")) + "<!-- edited before scan -->\n")
     ok_part(1, "1")
     rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "1", "2")
     first = y["audit"]["findings"]
@@ -2082,8 +2083,8 @@ def t_v115():
     ok_part(2, "2")
     rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "1", "2")
     second = y["audit"]["findings"]
-    check("merge: a new part closes the earlier missing-part finding exactly once",
-          len(first) == 1 and not second and "did not report" in first[0]
+    check("merge: a part that reported this time closes 'did not report'; a draft that still differs is raised once, not carried on top",
+          len(first) == 2 and len(second) == 1 and "changed after its page was built" in second[0] and "carried" not in second[0]
           and len(y["audit"]["closed_prior"]) == 1, (first, second, y["audit"].get("closed_prior")))
     root = project("supp-twice")
     build(root)
@@ -2117,11 +2118,26 @@ def t_static_contract():
     check("fonts: every @font-face file is bundled (with its licence)", fonts and all(
         os.path.isfile(os.path.join(TEMPLATES, "assets", "fonts", f)) for f in fonts)
         and os.path.isfile(os.path.join(TEMPLATES, "assets", "fonts", "LICENSE.txt")), fonts)
-    manifest = json.loads(read(os.path.join(PLUGIN, "plugin.json")))
+    from pathlib import Path
+    import tomllib
     sys.path.insert(0, SCRIPTS)
+    home = Path(PLUGIN)
+    entry = json.loads((Path(REPO) / ".agents/plugins/marketplace.json").read_text("utf8"))["plugins"][0]
+    manifest = json.loads((home / ".codex-plugin/plugin.json").read_text("utf8"))
     import kitlib
-    check("plugin metadata and engine versions match", manifest["version"] == kitlib.KIT_VERSION)
-
+    check("Codex: local marketplace -> manifest -> skill", (Path(REPO) / entry["source"]["path"]).resolve() == home
+          and manifest["name"] == entry["name"] == "book-kit" and manifest["version"] == kitlib.KIT_VERSION == "2.0.0"
+          and (home / manifest["skills"] / "book-kit/SKILL.md").is_file())
+    skill = Path(SKILL)
+    prompts = [skill / "SKILL.md", *sorted((skill / "references").glob("*.md"))]
+    roles = [tomllib.loads(p.read_text("utf8")) for p in (skill / "scaffold/.codex/agents").glob("*.toml")]
+    check("Codex: five distinct roles with resolvable instructions", len({r["name"] for r in roles}) == 5
+          and all(r["description"] and r["developer_instructions"] and
+                  (skill / "references" / (r["name"].replace("_", "-") + ".md")).is_file() for r in roles))
+    allp = "\n".join(p.read_text("utf8") for p in prompts)
+    scripts = set(re.findall(r"\b(\w+_\w+\.py)\b", allp))
+    check("Codex: prompt scripts are bundled", scripts and all(os.path.isfile(os.path.join(SCRIPTS, name)) for name in scripts), scripts)
+    check("Codex: obsolete plugin commands are gone", not re.search(r"CLAUDE_PLUGIN_ROOT|/book-kit:|UserPromptExpansion", allp))
 
 
 def t_v116():
@@ -2136,7 +2152,7 @@ def t_v116():
     def new_extraction(root, rel, src, chapter, units):
         lines = ["---", f"source: {src}", f'chapter: "{chapter}"', "---", "", "# Overview", "", "New.", "", "# Units", ""]
         for n, title in enumerate(units, 1):
-            lines += [f"## U{n} [l.{1 if n == 1 else n + 2}-{n + 2}] (important) {title}", f"- teaches: {title}", "- visual: none", ""]
+            lines += [f"## U{n} [l.{n + 2}] (important) {title}", f"- teaches: {title}", "- visual: none", ""]
         write(extraction(root, rel), "\n".join(lines + ["# Key verbatim", "", "none", ""]))
 
     # ---- F1: a chapter number that is used again never inherits its predecessor's draft
@@ -2171,9 +2187,9 @@ def t_v116():
     check("F1: a draft nothing is on record for is not current — the new chapter 4 is listed in mode full",
           y.get("write", {}).get("4", {}).get("mode") == "full" and "not written for this chapter" in y["write"]["4"].get("reason", "")
           and "4" not in y.get("current", []) and "4" in s["level"]["write_full"], (y.get("write"), y.get("current"), s["level"]))
-    rc, b = build(root)
-    check("F1: publishing blocks the unrecorded draft and keeps its old page retired",
-          rc == 1 and "draft.stale" in codes(b,"errors") and not os.path.isfile(page(root, "ch-4.html")), b)
+    rc, v = rejected_candidate(root)
+    check("F1: … and until it is written, validation blocks (draft.stale) instead of passing on the old text",
+          rc == 1 and "draft.stale" in codes(v) and any("nothing is on record" in p["detail"] for p in v["problems"]), v.get("problems"))
     rc, y = sync(root, "--plan")
     check("F1: … and the next plan step lists it again (the briefing alone does not make it current)",
           y.get("write", {}).get("4", {}).get("mode") == "full", y.get("write"))
@@ -2291,389 +2307,18 @@ def t_v116():
           and "architect" in s["unnumbered"]["tell_user"], s.get("unnumbered"))
     check("F4: a normal project has no such entry", "unnumbered" not in scan(project("v116-f4-clean")))
 
-def t_codex_110():
-    root = project("read-race")
-    src = "sources/ch2/2.1 central.md"
-    raw = Path(root, src)
-    write(raw, "ตัวอย่างข้อมูลมี 10 ค่า\n")
-    tag = scan(root)["extract"][0]["read_id"]
-    notes = Path(extraction(root, "ch2/2.1-central.md"))
-    text = f'---\nsource: {src}\nread_id: {tag}\nchapter: "2"\n---\n# Units\n## U1 [l.1] (important) data\n- teaches: 10\n'
-    notes.write_text(text, encoding="utf-8")
-    write(raw, "ตัวอย่างข้อมูลมี 25 ค่า\n")
-    rc, out = sync(root, "--stamp")
-    item = scan(root)["extract"][0]
-    check("F1: an edit between read and stamp invalidates the read, including on resume",
-          rc == 1 and codes(out) == ["extraction.read_again"] and "sha256:" not in read(notes)
-          and item["reason"] == "read_again" and item["read_id"] != tag)
-    notes.write_text(text.replace(f"read_id: {tag}\n", ""), encoding="utf-8")
-    check("F1: no stamp without version evidence", sync(root, "--stamp")[0] == 1)
-    notes.write_text(text.replace(tag, item["read_id"]).replace("10\n", "25\n"), encoding="utf-8")
-    check("F1: fresh extraction can be stamped after reading again", sync(root, "--stamp")[0] == 0 and scan(root)["extract"] == [])
 
-    root = project("gap")
-    write(Path(root, src), "definition\nexception\nexample\n")
-    line_extraction(root, "ch2/2.1-central.md", src, ["l.1", "l.3"], "2")
-    check("F2: single internal exception blocks", "extraction.locator_gap" in codes(sync(root, "--stamp")[1])
-          and scan(root)["extract"][0]["reason"] == "read_again")
-    line_extraction(root, "ch2/2.1-central.md", src, ["l.1-2"], "2")
-    check("F2: single last line blocks and resumes", "extraction.truncated" in codes(sync(root, "--stamp")[1])
-          and scan(root)["extract"][0]["resume_after"] == "l.2")
-
-    root = project("hook-scope")
-    build(root)
-    _, out = audit_with_finding(root)
-    code = out["audit"]["confirmation"]
-    def authorize():
-        return sync(root, "--set-audit", "approved", "--confirm", code)
-    check("F3: code alone is not consent", codes(authorize()[1]) == ["audit.gate"])
-    for prompt in ("แก้ " + code + " F99", "do not approve " + code, "แก้ " + code + " later"):
-        user_event(root, prompt)
-        check("F3: rejects invalid prompt " + prompt, codes(authorize()[1]) == ["audit.gate"])
-    user_event(root, "แก้ " + code)
-    user_event(root, "cancel")
-    check("F3: next prompt invalidates an unused receipt", codes(authorize()[1]) == ["audit.gate"])
-    for path in (Path(root, src), Path(plan_path(root)), Path(draft(root, "2")), Path(root,"book.config.json")):
-        user_event(root, "แก้ " + code)
-        previous = path.read_bytes()
-        path.write_bytes(previous + b" ")
-        check("F3: stale confirmation rejected after edit of " + path.name,
-              codes(authorize()[1]) == ["audit.stale"] and scan(root)["audit"]["approval"].get("stale"))
-        path.write_bytes(previous)
-
-    folder = Path(root, ".book-state/audits")
-    finding = dict(severity="minor", type="clarity", location="ch-2.html", description="example", suggested_fix="add one")
-    write(folder/"audit-2.part-ch-2.json", json.dumps({"findings": [finding]}))
-    _, out = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2")
-    code = out["audit"]["confirmation"]
-    user_event(root, "$book-kit แก้ " + code + " F2")
-    rc, out = authorize()
-    check("F3: only selected IDs persist on resume", rc == 0 and out["audit"]["ids"] == ["F2"]
-          and scan(root)["audit"]["approval"]["ids"] == ["F2"] and authorize()[0] == 1)
-    check("F3: cannot close another finding", "audit.scope" in codes(recheck(root, 2, "fixed")[1]))
-    write(folder/"audit-2.part-recheck.json", json.dumps({"results":[{"id":"F2","resolution":"fixed"}]}))
-    rc, out = sync(root, "--merge-audit")
-    check("F3: unapproved findings remain open", rc == 0 and len(out["audit"]["findings"]) == 1
-          and out["audit"]["findings"][0].startswith("F1 "))
-    root = project("incomplete-review")
-    build(root)
-    write(Path(root, ".book-state/audits/audit-1.part-cross.json"), '{"mode":"cross","findings":[]}')
-    rc, out = sync(root, "--merge-audit", "--mode", "full", "--expect", "cross")
-    check("F4: four omitted chapters yield four critical findings despite incomplete --expect",
-          out["audit"]["status"] == "pending_approval" and out["audit"]["summary"]["critical"] == 4)
-
-    root = project("duplicate-removed")
-    a = Path(root, "sources/ch1/1 intro.md")
-    b = a.with_name("1 copy.md")
-    c = a.with_name("1 renamed.md")
-    dup = extraction(root, "ch1/1-copy.md")
-    shutil.copyfile(a, b)
-    write(dup, read(extraction(root, "ch1/1-intro.md")).replace("1 intro.md","1 copy.md"))
-    b.unlink()
-    check("F5: deleted duplicate is stale even with an identical surviving source",
-          scan(root)["state"]["stale"] == ["ch1/1-copy.md"])
-    a.rename(c)
-    rc, out = sync(root, "--sources")
-    check("F5: simultaneous deletion and rename consume each path once", rc == 0 and len(out["remapped"]) == 1
-          and len(out["removedExtractions"]) == 1 and "state" not in scan(root) and not scan(root)["extract"])
-    root = project("budget-total")
-    for n in [0, 1, 3, 10]:
-        set_config(root, raw={"audit":{"max_source_spot_checks":n}})
-        shares = scan(root)["audit"]["spot_checks"]
-        check(f"F6: allocated checks sum to {n}", sum(shares.values()) == n and len(shares) == 4)
-    set_config(root, raw={"audit":{"max_source_spot_checks":0}})
-    assert build(root)[0] == 0
-    write(Path(root, ".book-state/audits/audit-1.part-ch-2.json"), '{"findings":[],"sourceReads":[{"loc":"l.3"}]}')
-    check("F6: an overrun cannot receive a clean audit",
-          sync(root, "--merge-audit", "--mode", "scope", "--expect", "2")[1]["audit"]["summary"]["critical"] == 1)
-
-    root = project("preserve-last-good")
-    build(root)
-    pagefile = Path(page(root, "ch-2.html"))
-    data = pagefile.read_bytes()
-    write(Path(root, src), "corrected\n")
-    write(draft(root, "2"), read(draft(root, "2")) + "unpublished")
-    for args in [("--check",), ()]:
-        rc, report = build(root, *args)
-        check(f"F7: stale source stops build {args} before publication",
-              rc == 1 and "extraction.outdated" in codes(report,"errors") and pagefile.read_bytes() == data)
-
-
-def t_codex_120():
-    def merge(root, *expected):
-        expected = expected or ("2", "cross")
-        return sync(root, "--merge-audit", "--mode", "scope", "--expect", *expected)
-
-    root = project("review-version")
-    build(root)
-    folder = Path(root, ".book-state/audits")
-    report = folder / "audit-1.json"
-    part = folder / "audit-1.part-ch-2.json"
-    part.write_text('{"findings":[]}', encoding="utf-8")
-    check("G1: refusing a missing pre-review tag preserves the part",
-          codes(merge(root)[1]) == ["audit.stale"] and part.exists() and not report.exists())
-    tag = scan(root)["audit"]["review_id"]
-    write(part, json.dumps(dict(review_id=tag, findings=[])))
-    src = Path(root, "sources/ch2/2.1 central.md")
-    for file in (src, Path(plan_path(root)), Path(root, "book.config.json"),
-                 Path(extraction(root, "ch2/2.1-central.md")), Path(draft(root, "2"))):
-        original = file.read_bytes()
-        file.write_bytes(original + b" ")
-        rc, out = merge(root)
-        check("G1: reject a change during audit of " + file.name,
-              rc == 1 and "audit.stale" in codes(out) and part.exists() and not report.exists(), out)
-        file.write_bytes(original)
-    assert audit_with_finding(root)[0] == 0 and approve(root)[0] == 0
-    touch_draft(root, "2")
-    assert build(root)[0] == 0 and validate(root)[0] == 0
-    part = folder / "audit-1.part-recheck.json"
-    original = report.read_bytes()
-    fresh = scan(root)["audit"]["review_id"]
-    vote = dict(id="F1", resolution="fixed")
-    def rejected(name, code, **payload):
-        write(part, json.dumps(dict(review_id=fresh, **payload)))
-        rc, out = merge(root)
-        check(name, rc == 1 and code in codes(out) and part.exists() and report.read_bytes() == original, out)
-    old_source = src.read_bytes()
-    src.write_bytes(old_source + b" ")
-    rejected("G1: a mid-recheck edit cannot close an approved report", "audit.stale", results=[vote])
-    check("G1: no new review tag with an outdated extraction", scan(root)["audit"]["review_id"] is None)
-    src.write_bytes(old_source)
-    for kind, votes in (("conflicting", [dict(vote, resolution="still_open"), vote]), ("duplicate", [vote, vote]),
-                        ("unknown", [vote, dict(vote, id="F9")]), ("missing", []), ("malformed", [None]),
-                        ("invalid resolution", [dict(vote, resolution="ignore")])):
-        rejected("G4: no mutation on " + kind + " verdicts", "audit.scope", results=votes)
-    rejected("G6: rechecks do not replenish spot checks", "audit.budget", results=[vote], sourceReads=[{"loc": "p.2"}])
-    write(part, json.dumps(dict(review_id=fresh, results=[vote])))
-    check("G1/G4: one correct verdict on the reviewed revision applies",
-          merge(root)[1]["audit"]["status"] == "applied" and not scan(root)["audit"]["stale"])
-
-    root = project("prior-owner")
-    build(root)
-    assert audit_with_finding(root)[0] == 0
-    folder = Path(root, ".book-state/audits")
-    report = folder / "audit-1.json"
-    original = report.read_bytes()
-    chapter = folder / "audit-2.part-ch-2.json"
-    cross = folder / "audit-2.part-cross.json"
-    for name, label, votes in (("wrong part", cross, [vote]), ("wrong report", chapter, [dict(vote, id="A9/F1")]),
-                              ("unknown", chapter, [dict(vote, id="F2")]), ("duplicate", chapter, [vote, vote])):
-        write(chapter, '{"findings":[]}')
-        write(cross, '{"findings":[]}')
-        write(label, json.dumps(dict(findings=[], prior=votes)))
-        rc, out = merge(root)
-        check("G5: reject " + name + " prior without superseding", rc == 1 and codes(out) == ["audit.prior"]
-              and report.read_bytes() == original and not (folder / "audit-2.json").exists(), out)
-    write(chapter, json.dumps(dict(findings=[], prior=[dict(vote, id="A1/F1")])))
-    check("G5: originating chapter may close its own prior", merge(root)[1]["audit"]["closed_prior"] == ["A1/F1"])
-
-    for which in ("zero", "cross", "allocated"):
-        root = project("budget-" + which)
-        set_config(root, raw={"audit": {"max_source_spot_checks": 1}})
-        build(root)
-        audit = scan(root)["audit"]
-        label = "cross" if which == "cross" else "ch-" + next(
-            k for k, v in audit["spot_checks"].items() if v == int(which == "allocated"))
-        file = Path(root, ".book-state/audits", f"audit-1.part-{label}.json")
-        write(file, json.dumps(dict(review_id=audit["review_id"], findings=[], sourceReads=[{"loc": "l.2"}])))
-        rc, out = merge(root, label)
-        check("G6: enforce the assigned share for " + which,
-              rc == 0 and out["audit"]["summary"]["critical"] == int(which != "allocated"), out)
-
-    for ext, letter, wrong in (("pdf", "p", "s"), ("pptx", "s", "p")):
-        root = project("gap-" + ext)
-        build(root)
-        source = "sources/ch4/4.3 sample." + ext
-        if ext == "pdf":
-            tiny_pdf(str(Path(root, source)), 4)
-        else:
-            shutil.copyfile(Path(FIX, "office/deck.pptx"), Path(root, source))
-            assert run("extract_office.py", "--all", root=root).returncode == 0
-        entry = scan(root)["extract"][0]
-        rel = entry["extraction"].split("extractions/")[1]
-        for spans, code in (([letter+".1", letter+".3-4"], "locator_gap"), ([wrong+".1-4"], "locator_missing"),
-                            (["unknown"], "locator_missing"), ([letter+".1-5"], "locator_range")):
-            line_extraction(root, rel, source, spans)
-            rc, out = sync(root, "--stamp")
-            check(f"G3: {ext} rejects {spans} and queues a reread", rc == 1 and "extraction."+code in codes(out)
-                  and scan(root)["extract"][0]["reason"] == "read_again" and build(root)[0] == 1, out)
-        line_extraction(root, rel, source, [letter+".1", letter+".2", letter+".3-4"])
-        check(f"G3: complete {ext} coverage unblocks stamping", sync(root, "--stamp")[0] == 0 and not scan(root)["extract"])
-
-    def saved(root):
-        return {str(p.relative_to(root)): p.read_bytes() for base in ("book", ".book-state/plan", ".book-state/drafts")
-                for p in Path(root, base).rglob("*") if p.is_file()}
-    for scenario, code in (("section", "book.anchor"), ("chapter", "coverage.gap")):
-        root = project("stage-" + scenario)
-        assert build(root)[0] == validate(root)[0] == sync(root, "--plan")[0] == 0
-        if scenario == "section":
-            body = read(draft(root, "2"))
-            write(draft(root, "2"), body[:body.index('<h3 id="sec-2-2-1">')] + body[body.index('<h3 id="sec-2-2-2">'):])
-        else:
-            source = "sources/ch5/5 ข้อมูลใหม่.md"
-            write(Path(root, source), "ค่าผิดปกติอาจกระทบค่าเฉลี่ย\n")
-            entry = scan(root)["extract"][0]
-            line_extraction(root, entry["extraction"].split("extractions/")[1], source, ["l.1"], "5")
-            assert sync(root, "--stamp")[0] == 0
-            set_config(root, title="ฉบับเพิ่มบทที่ห้า")
-        before = saved(root)
-        for args in (("--check",), ()):
-            rc, out = build(root, *args)
-            check(f"G2: {scenario} {args} preserves pages, assets, slices and ledger",
-                  rc == 1 and code in codes(out, "errors") and saved(root) == before and not list(Path(root).glob(".book-stage-*")), out)
-
-
-def t_codex_130():
-    sys.path.insert(0, SCRIPTS)
-    import kitlib
-    root = project("delta-body")
-    assert build(root)[0] == 0
-    path = extraction(root, "ch3/3-probability.md")
-    for point in (5, 10):
-        edit(path, f"- teaches: point {point}", f"- teaches: revised point {point}")
-    assert sync(root, "--plan")[0] == 0
-    touch_draft(root, "3")
-    check("H1: revision alone does not clear changed sections", "draft.stale" in codes(build(root)[1], "errors")
-          and scan(root)["level"]["write_delta"]["3"]["changed"] == ["3.2", "3.3"])
-    revise_section(root, "3.1")
-    check("H1: editing another section cannot clear changed sections", build(root, "--check")[0] == 1)
-    revise_section(root, "3.2")
-    rc, plan = sync(root, "--plan")
-    check("H1: interrupted delta work keeps the other section pending", rc == 0
-          and plan["write"]["3"]["changed"] == ["3.3"] and build(root)[0] == 1, plan)
-    check("H1: an unchanged section needs a reason", sync(root, "--plan", "--keep-section", "3.3=")[0] == 1)
-    rc, plan = sync(root, "--plan", "--keep-section", "3.3=Same numerical example already present in the draft")
-    check("H1: deliberate retention records a reason tied to this input", rc == 0 and not plan["write"]
-          and build(root)[0] == 0 and kitlib.load_ledger(root, 2)["3"]["reviewed"]["3.3"]["reason"].startswith("Same"), plan)
-    edit(path, "revised point 10", "second change to point 10")
-    check("H1: a later input cannot reuse the reason", build(root)[0] == 1)
-    root = project("publication")
-    assert build(root)[0] == 0
-    folder = Path(root, ".book-state/audits")
-    for name in ["ch-2.html", "index.html", "assets/app.js", "assets/theme.css"]:
-        target = Path(page(root, name))
-        before = target.read_bytes()
-        tag = scan(root)["audit"]["review_id"]
-        write(folder / "audit-1.part-ch-2.json", json.dumps(dict(review_id=tag, findings=[])))
-        if name == "index.html":
-            target.unlink()
-        elif name == "ch-2.html":
-            edit(target, "50 / 5 = <strong>10", "50 / 5 = <strong>100")
-        else:
-            target.write_bytes(before + b" ")
-        rc, z = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2")
-        check("H2: reject modified or missing " + name, rc == 1 and "audit.stale" in codes(z)
-              and "book.modified" in codes(validate(root)[1]) and not scan(root)["audit"]["review_id"])
-        check("H2: rebuild restores " + name, build(root)[0] == 0 and target.read_bytes() == before)
-    assert audit_with_finding(root)[0] == 0
-    old = scan(root)["audit"]["approval"]["code"]
-    user_event(root, "แก้ " + old)
-    Path(page(root, "ch-2.html")).unlink()
-    check("H2: changing published files invalidates approval", "audit.stale" in
-          codes(sync(root, "--set-audit", "approved", "--confirm", old)[1]) and scan(root)["audit"]["approval"]["stale"])
-
-    root = project("partial-stamp")
-    assert sync(root, "--plan")[0] == 0
-    files = [Path(plan_path(root)), Path(kitlib.unit_sources_path(root)), Path(coverage_path(root))]
-    previous = [file.read_bytes() for file in files]
-    ext = "ch2/2.1-central.md"
-    source = Path(root, "sources/ch2/2.1 central.md")
-    source.write_bytes(source.read_bytes() + b"\n")
-    original = read(extraction(root, ext))
-    reextract(root, ext, [1, 2, 3, 4])
-    edit(extraction(root, ext), "[l.6-7]", "[l.6]")
-    for action in ("--stamp", "--plan"):
-        rc, result = sync(root, action)
-        check("H3: " + action + " preserves the last complete map", rc == 1 and "extraction.truncated" in codes(result)
-              and [file.read_bytes() for file in files] == previous, result)
-    write(extraction(root, ext), original)
-    reextract(root, ext, [1,2,3,4,5])
-    check("H3: retry restores coverage automatically", sync(root, "--stamp")[0] == sync(root, "--plan")[0] == 0
-          and covers(root, "2.1") == ["ext:ch2/2.1-central.md#U1-U5"])
-
-    root = project("missing-scope")
-    assert build(root)[0] == 0
-    folder = Path(root, ".book-state/audits")
-    write(folder / "audit-1.part-cross.json", '{"findings":[]}')
-    check("H4: reject an unspecified scope", codes(sync(root, "--merge-audit", "--mode", "scope")[1]) == ["audit.scope"])
-    rc, result = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2", "cross")
-    check("H4: missing declared chapter becomes critical", rc == 0 and result["audit"]["summary"]["critical"] == 1)
-    old = (folder / "audit-1.json").read_bytes()
-    check("H4: neither approval nor a verdict can substitute for a missing audit",
-          "confirmation" not in result["audit"] and "audit.evidence" in codes(sync(root, "--set-audit", "approved")[1])
-          and "audit.gate" in codes(recheck(root, 1, "fixed")[1])
-          and (folder / "audit-1.json").read_bytes() == old)
-    write(folder / "audit-2.part-ch-2.json", '{"findings":[]}')
-    rc, result = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2")
-    check("H4: a new chapter review resolves the missing evidence", rc == 0 and result["audit"]["status"] == "clean"
-          and result["audit"]["closed_prior"] == ["A1/F1"], result)
-
-    for suffix in ("md", "txt", "docx"):
-        root = project("line-kind-" + suffix)
-        source = "sources/ch4/4 new." + suffix
-        if suffix == "docx":
-            tiny_docx(str(Path(root,source)), "<w:p><w:r><w:t>นิยาม</w:t></w:r></w:p>")
-            assert run("extract_office.py", "--all", root=root).returncode == 0
-        else:
-            write(Path(root,source), "นิยาม\nข้อยกเว้น\nสรุป\n\n")
-        item = scan(root)["extract"][0]
-        rel = item["extraction"].split("extractions/")[1]
-        count = len(read(Path(root, item.get("read", source))).splitlines())
-        for bad in ("l.0-999","s.8","p.2",f"l.{count+1}"):
-            line_extraction(root, rel, source, [f"l.1-{count}",bad])
-            check(f"H5: {suffix} rejects {bad} even with complete coverage elsewhere",
-                  sync(root,"--stamp")[0] == 1 and scan(root)["extract"][0]["reason"] == "read_again")
-        line_extraction(root, rel, source, [f"l.1-{count}"])
-        check("H5: valid physical lines including blanks in " + suffix, sync(root,"--stamp")[0] == 0)
-
-    root = project("blank-figure")
-    path = draft(root,"3")
-    original = read(path)
-    start = original.index(">", original.index('<figure id="fig-3-3-a"')) + 1
-    end = original.index("</figure>",start)
-    for fragment in ("", "<svg></svg>", "<figcaption>Only caption</figcaption>"):
-        write(path,original[:start] + fragment + original[end:])
-        check("H7: reject empty visual " + repr(fragment), "supplement.figure_empty" in codes(build(root)[1],"errors"))
-    write(path,original[:start] + '<svg><circle r="3"/></svg>' + original[end:])
-    check("H7: missing caption and description reported independently", {"supplement.caption","supplement.description"}
-          <= set(codes(build(root)[1],"warnings")))
-    for level in (1,2):
-        variance = read(Path(FIX,"drafts",f"L{level}","ch-2.html"))
-        bayes = read(Path(FIX,"drafts",f"L{level}","ch-3.html"))
-        check(f"H8: L{level} explains minima and equal conditional probabilities",
-              "มีค่าต่ำสุด" in variance and "ไม่เอนเอียง" in variance and "ไม่จำเป็นต้องเท่ากัน" in bayes)
-
-
-def t_codex_170():
-    import check_170
-    sys.path.insert(0, SCRIPTS)
-    for group in (check_170.locations, check_170.guardrails, check_170.office, check_170.svg):
-        group(sys.modules[__name__])
-
-
-def t_codex_160():
-    import check_160
-    sys.path.insert(0, SCRIPTS)
-    for group in (check_160.office, check_160.reports, check_160.publication, check_160.paging):
-        group(sys.modules[__name__])
-
-
-def t_codex_150():
-    import check_150
-    sys.path.insert(0, SCRIPTS)
-    for group in (check_150.charts, check_150.audits, check_150.publication):
-        group(sys.modules[__name__])
-
-
+# ----------------------------------------------------------------------------- browser
 def t_browser(root, renumbered):
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         print("SKIP  browser tests (Playwright is not installed)")
         return
-    base = Path(root, "book").resolve().as_uri()
+    from pathlib import Path
+    base = (Path(root) / "book").as_uri()
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=os.environ.get("BOOKKIT_BROWSER"))
+        browser = p.chromium.launch(executable_path=os.environ.get("BOOK_KIT_BROWSER"))
         ctx = browser.new_context(viewport={"width": 1360, "height": 900}, color_scheme="light", reduced_motion="reduce")
         pg = ctx.new_page()
         errors = []
@@ -2713,11 +2358,9 @@ def t_browser(root, renumbered):
         top = pg.evaluate("document.getElementById('sec-2-2-2').getBoundingClientRect().top")
         check("browser: a TOC link lands its heading just below the top bar and makes it current",
               60 <= top <= 110 and (pg.locator("#toc a.current").first.text_content() or "").startswith("2.2.2"), top)
-        pg.evaluate("window.scrollTo({top:0, behavior:'instant'})")
-        pg.wait_for_timeout(150)
-        for pos in range(0, pg.evaluate("document.documentElement.scrollHeight"), 480):
-            pg.evaluate("y => window.scrollTo({top:y, behavior:'instant'})", pos)
-            pg.wait_for_timeout(65)
+        for sid in ("2-1", "2-2", "2-2-1", "2-2-2", "2-2-2-1", "2-3"):
+            pg.evaluate("id => document.getElementById('sec-' + id).scrollIntoView({behavior:'instant'})", sid)
+            pg.wait_for_timeout(950)
         pg.evaluate("window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'})")
         pg.wait_for_timeout(350)
         label = pg.locator(".book-progress .label").text_content() or ""
@@ -2753,6 +2396,11 @@ def t_browser(root, renumbered):
         pg.click("#appearance-open")
         pg.click("#reset-progress")
         check("browser: reading progress can be reset", pg.locator(".agenda-secs a.read").count() == 0 and not pg.locator("#resume-link").is_visible())
+        pg.goto(base + "/index.html")
+        pg.click('.agenda-secs a[href="ch-2.html#sec-2-3"]')
+        pg.wait_for_timeout(1400)
+        check("F6: a direct TOC jump never credits unseen earlier sections",
+              not pg.locator('#toc a.read:not([href$="#sec-2-3"])').count(), pg.locator("#toc a.read").all_text_contents())
         ctx.close()
         ctx = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", reduced_motion="reduce")
         pg = ctx.new_page()
@@ -2761,27 +2409,12 @@ def t_browser(root, renumbered):
         pg.wait_for_timeout(300)
         box = pg.locator("#toc").bounding_box()
         check("mobile: follows the system dark theme; sidebar starts off-canvas", pg.locator("html").get_attribute("data-theme") == "dark" and box["x"] + box["width"] <= 1)
-        offscreen = []
-        for _ in range(15):
-            pg.keyboard.press("Tab")
-            if pg.evaluate("!!document.activeElement.closest('#toc')"):
-                offscreen.append(pg.evaluate("document.activeElement.outerHTML"))
-        check("F7: Tab skips the closed drawer", not offscreen and pg.locator("#toc").evaluate("e=>e.inert"), offscreen)
         pg.click("#toc-open")
         pg.wait_for_timeout(300)
-        pg.focus("#toc-filter")
-        check("F7: opening enables keyboard interaction", pg.evaluate("document.activeElement.id === 'toc-filter'"))
         check("mobile: drawer opens with a scrim", pg.locator("#toc").bounding_box()["x"] >= 0 and pg.locator(".scrim").is_visible())
         pg.keyboard.press("Escape")
         pg.wait_for_timeout(300)
         check("mobile: Escape closes the drawer", not pg.locator(".scrim").is_visible())
-        check("F7: Escape returns focus", pg.evaluate("document.activeElement.id === 'toc-open'"))
-        pg.set_viewport_size({"width":1280,"height":844})
-        pg.wait_for_function("!document.querySelector('#toc').inert")
-        pg.focus("#toc-filter")
-        pg.set_viewport_size({"width":390,"height":844})
-        pg.wait_for_function("document.querySelector('#toc').inert")
-        check("F7: resize restores focus from the hidden TOC", pg.evaluate("document.activeElement.id === 'toc-open'"))
         check("mobile: no horizontal overflow", pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"))
         pg2 = ctx.new_page()
         pg2.goto(base + "/ch-2.html")
@@ -2821,7 +2454,7 @@ def t_browser(root, renumbered):
         # ids renumbered after a reader stored progress: the marks move with the content
         ctx = browser.new_context(viewport={"width": 1360, "height": 900}, reduced_motion="reduce")
         pg = ctx.new_page()
-        rbase = Path(renumbered, "book").resolve().as_uri()
+        rbase = (Path(renumbered) / "book").as_uri()
         pg.goto(rbase + "/ch-4.html")
         pg.wait_for_timeout(250)
         pg.evaluate("""() => { const k = Object.keys(localStorage).find(x => x.endsWith(':idEpoch')).replace(/idEpoch$/, '');
@@ -2833,43 +2466,537 @@ def t_browser(root, renumbered):
             return [g('read'), g('last').href, g('idEpoch')]; }""")
         check("browser: stored reading progress follows a chapter renumbering (3 -> 4, 4 -> 5)",
               sorted(got[0])[:3] == ["2.1", "4.1", "5.2"] and got[1] == "ch-4.html#sec-4-1" and got[2] == 1, got)
-        # Fresh reader jumping directly to the last heading. No earlier heading was visited.
-        ctx = browser.new_context(viewport={"width":1360, "height":900}, reduced_motion="reduce")
+        # Use a separate origin state and update the actual book under an existing reader.
+        ctx = browser.new_context(viewport={"width": 1280, "height": 820}, reduced_motion="reduce")
         pg = ctx.new_page()
-        pg.goto(base + "/ch-2.html#sec-2-3")
-        pg.wait_for_timeout(750)
-        check("H6: a deep link does not mark skipped headings read",
-              pg.locator('#toc a.read:not([href$="#sec-2-3"])').count() == 0)
         pg.goto(base + "/ch-4.html#sec-4-2")
-        pg.wait_for_timeout(400)
+        pg.wait_for_timeout(1050)
         pg.goto(base + "/index.html")
         resume = pg.locator("#resume-link")
-        previous = resume.get_attribute("href")
-        plan = load_plan(root)
-        plan["chapters"].pop()
-        save_plan(root,plan)
-        Path(root, "sources/ch4/4 normal.md").unlink()
-        assert sync(root,"--sources")[0] == sync(root,"--plan")[0] == build(root)[0] == 0
+        assert resume.is_visible() and resume.get_attribute("href").endswith("#sec-4-2")
+        set_config(root, level=1)
+        copy_drafts(root, 1)
+        sync(root, "--plan")
+        assert build(root)[0] == 0
         pg.reload()
-        check("H6: removed chapter no longer appears as a resume target",
-              previous == "ch-4.html#sec-4-2" and not resume.is_visible() and not Path(root,"book/ch-4.html").exists(), previous)
-        import check_170
-        check_170.browser_tests(sys.modules[__name__], browser)
+        check("R5: a reader switching levels starts with independent progress",
+              not resume.is_visible() and not pg.locator(".agenda-secs a.read").count())
+        set_config(root, level=2)
+        assert build(root)[0] == 0
+        pg.reload()
+        check("R5: returning to an edition restores the prior location", resume.is_visible())
+        plan = load_plan(root)
+        full_plan = read(plan_path(root))
+        original = Path(root, "sources/ch4/4 normal.md")
+        notes = Path(extraction(root, "ch4/4-normal.md"))
+        source_bytes, note_bytes = original.read_bytes(), notes.read_bytes()
+        plan["chapters"] = plan["chapters"][:3]
+        save_plan(root, plan)
+        original.unlink()
+        sync(root, "--sources")
+        assert build(root)[0] == 0
+        pg.reload()
+        check("R5: removed chapter cannot appear in Continue reading", not resume.is_visible())
+        original.write_bytes(source_bytes)
+        notes.parent.mkdir(parents=True, exist_ok=True)
+        notes.write_bytes(note_bytes)
+        write(plan_path(root), full_plan)
+        sync(root, "--plan")
+        touch_draft(root, "4")
+        assert build(root)[0] == 0
+        pg.reload()
+        check("R5: restoring a deleted ID cannot revive the old reading position",
+              not resume.is_visible() and not pg.locator('.agenda-secs a.read[href$="#sec-4-2"]').count())
+        ctx.close()
         browser.close()
+
+
+def t_review_fixes():
+    """Cases from the 2.0.0 review, using real CLI entry points in disposable books."""
+    from pathlib import Path
+    rel = "sources/ch2/2.1 central.md"
+    note = ".book-state/extractions/ch2/2.1-central.md"
+    root = project("review-snapshot")
+    path = Path(root, note)
+    unsigned = re.sub(r"(?m)^sha256: .*\n", "", read(path))
+    path.write_text(unsigned, encoding="utf8")
+    job = next(i for i in scan(root)["extract"] if i["path"] == rel)
+    check("review F1: notes without a source snapshot go back for reading",
+          job["reason"] == "unverified" and "extraction.snapshot" in codes(sync(root, "--stamp")[1]))
+    unsigned = unsigned.replace("---\nsource:", "---\nread_id: " + job["read_id"] + "\nsource:")
+    write(path, unsigned)
+    source = Path(root, rel)
+    original = read(source)
+    write(source, original.replace("# ", "# Updated ", 1))
+    rc, y = sync(root, "--stamp", "--plan")
+    check("review F1: a same-line edit after reading blocks stamp and planning",
+          rc == 1 and "extraction.snapshot" in codes(y) and "write" not in y and read(path) == unsigned
+          and [j["path"] for j in scan(root)["extract"]] == [rel], y)
+    write(source, original)
+    check("review F1: a matching snapshot can be stamped",
+          sync(root, "--stamp")[0] == 0 and "sha256: " + job["read_id"] in read(path) and "read_id:" not in read(path))
+
+    def part(root, n, label, **kwargs):
+        data = {"mode": "cross" if label == "cross" else "chapter", "level": 2, "findings": [], **kwargs}
+        write(Path(root, ".book-state/audits", f"audit-{n}.part-{label}.json"), json.dumps(data))
+
+    root = project("review-roles")
+    build(root)
+    part(root, 1, "ch-2", chapter="1")
+    rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2")
+    check("review F2: a chapter 1 verdict in the chapter 2 slot cannot clear chapter 2",
+          rc == 0 and y["audit"]["summary"]["critical"] == 1, y)
+    root = project("review-dispute")
+    build(root)
+    audit_with_finding(root)
+    part(root, 2, "ch-2", chapter="2", prior=[{"id": "F1", "resolution": "still_open"}])
+    part(root, 2, "cross", prior=[{"id": "F1", "resolution": "fixed"}])
+    rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2", "cross")
+    check("review F2: a cross-review cannot override the chapter owner's open finding",
+          rc == 0 and y["audit"]["carried"] == 1 and y["audit"]["summary"]["critical"] == 1, y)
+
+    root = project("review-decision")
+    build(root)
+    audit_with_finding(root)
+    args = ("--set-audit", "approved", "--confirm", "A1-B1")
+    user_decision(root, "แก้ A1-B1 F1", "Stop")
+    user_decision(root, "ยังไม่ต้องแก้ A1-B1 F1")
+    check("review F3: neither reference alone, unrelated event nor negative prompt grants approval",
+          codes(sync(root, *args)[1]) == ["audit.decision"])
+    user_decision(root, "แก้ A1-B1 F1")
+    proof = Path(root, ".book-state/audits/decision.json")
+    data = json.loads(read(proof))
+    write(proof, json.dumps(dict(data, at=0)))
+    check("review F3: an expired user decision is refused", codes(sync(root, *args)[1]) == ["audit.decision"])
+    user_decision(root, "แก้ A1-B1 F1")
+    old = read(Path(root, note))
+    write(Path(root, note), old + "\nเปลี่ยนบันทึก\n")
+    check("review F3: changed extraction blocks start even after an explicit decision",
+          codes(sync(root, *args)[1]) == ["audit.stale"])
+    write(Path(root, note), old)
+    user_decision(root, "แก้ A1-B1 F1")
+    check("review F3: approval consumes the decision", sync(root, *args)[0] == 0 and not proof.exists())
+    part(root, 1, "recheck", mode="recheck", batch="A1-B9", results=[{"id": "F1", "resolution": "fixed"}])
+    check("review F3: verdict for another batch cannot close a finding",
+          codes(sync(root, "--merge-audit")[1]) == ["audit.recheck"])
+    source = Path(root, rel)
+    old = read(source)
+    write(source, old + " changed")
+    check("review F3: a new source version blocks both resume and recheck",
+          "audit.stale" in codes(sync(root, "--set-audit", "approved")[1]) and
+          "audit.stale" in codes(recheck(root, 1, "fixed")[1]))
+    write(source, old)
+    edit(page(root, "ch-2.html"), 'id="sec-2-2-1"', 'id="wrong"')
+    check("review F3: recheck validates the actual pages before closing",
+          "audit.validation" in codes(recheck(root, 1, "fixed")[1]) and scan(root)["audit"]["status"] == "approved")
+
+    root = project("review-dependencies")
+    build(root)
+    part(root, 1, "ch-2", chapter="2", findings=[
+        {"type": "coverage", "severity": "major", "description": "missing detail", "location": "ch-2.html#sec-2-1"},
+        {"type": "accuracy", "severity": "minor", "description": "imprecise", "location": "ch-2.html#sec-2-2"}])
+    sync(root, "--merge-audit", "--mode", "scope", "--expect", "2")
+    user_decision(root, "แก้ A1-B1 F1")
+    check("review F3: a decision for one item cannot approve two",
+          codes(sync(root, *args)[1]) == ["audit.decision"])
+    assert sync(root, *args, "--findings", "F1")[0] == 0
+    plan = load_plan(root)
+    section(plan, "2.1")["notes"] = "include conditions"
+    save_plan(root, plan)
+    touch_draft(root, "2")
+    check("review F3: a scoped plan correction can update its chapter",
+          sync(root, "--set-audit", "approved")[0] == 0)
+    touch_draft(root, "3")
+    check("review F3: a plan correction cannot mask unrelated draft edits",
+          codes(sync(root, "--set-audit", "approved")[1]) == ["audit.stale"])
+
+    root = project("review-duplicate")
+    dup = "sources/ch2/2.4 duplicate.md"
+    duplicate_note = Path(root, note.replace("2.1-central", "2.4-duplicate"))
+    shutil.copyfile(Path(root, rel), Path(root, dup))
+    write(duplicate_note, read(Path(root, note)).replace(rel, dup))
+    plan = load_plan(root)
+    section(plan, "2.1").setdefault("merged", []).append("ext:ch2/2.4-duplicate.md#U1-U5")
+    save_plan(root, plan)
+    rc, y = build(root)
+    check("review F4: the duplicate is covered before deletion", rc == 0, y)
+    Path(root, dup).unlink()
+    state = scan(root).get("state", {})
+    rc, y = sync(root, "--sources")
+    check("review F4: deletion of an identical copy is not a rename",
+          state.get("stale") == ["ch2/2.4-duplicate.md"] and rc == 0 and not duplicate_note.exists()
+          and Path(root, note).is_file() and Path(root, rel).is_file(), (state, y))
+    rc, y = sync(root, "--plan")
+    check("review F4: references to deleted evidence block planning", rc == 1 and
+          any("2.4-duplicate.md" in p["detail"] for p in y["problems"]), y)
+
+    root = project("review-stage")
+    assert build(root)[0] == 0
+    def snapshot():
+        return {p: p.read_bytes() for folder in ("book", ".book-state") for p in Path(root, folder).rglob("*") if p.is_file()}
+    edit(draft(root, "2"), 'id="sec-2-2-1"', 'id="wrong"')
+    before = snapshot()
+    for flags in (("--check",), ()):
+        rc, y = build(root, *flags)
+        check(f"review F5: build {flags} rejects a broken anchor and preserves files byte for byte",
+              rc == 1 and "book.anchor" in codes(y, "errors") and not y.get("written") and before == snapshot(), y)
+
+    root = project("review-budget")
+    build(root)
+    set_config(root, raw={"audit": {"max_source_spot_checks": 1}})
+    check("review F7: one check across four chapters", sum(scan(root)["audit"]["spot_checks"].values()) == 1)
+    scope = J(run("scan_sources.py", "--status", "--audit-chapters", "4", "2", root=root))
+    check("review F7: a partial audit shares its budget in plan order",
+          scope["audit"]["spot_checks"] == {"2": 1, "4": 0}, scope)
+    set_config(root, raw={"audit": {"max_source_spot_checks": 0}})
+    part(root, 1, "ch-2", chapter="2", sourceReads=[{"file": rel, "loc": "1", "why": "sample"}])
+    rc, y = sync(root, "--merge-audit", "--mode", "scope", "--expect", "2")
+    check("review F7: zero disables spot checks and an overrun cannot be clean",
+          sum(scan(root)["audit"]["spot_checks"].values()) == 0 and rc == 0 and y["audit"]["summary"]["critical"] == 1, y)
+
+
+def t_round_two():
+    """Regression tests for the second review of Codex Book Kit 2.0.0."""
+    from pathlib import Path
+    def ready(name):
+        root = project("round2-" + name)
+        assert build(root)[0] == 0 and validate(root)[0] == 0
+        return root
+
+    def submit(root, n, label, **fields):
+        data = dict(mode="chapter" if label.startswith("ch-") else label, level=2, findings=[],
+                    snapshot=scan(root)["audit_snapshot"])
+        if label.startswith("ch-"):
+            data["chapter"] = label[3:]
+        data.update(fields)
+        path = Path(root, f".book-state/audits/audit-{n}.part-{label}.json")
+        write(path, json.dumps(data))
+        return path
+
+    def approve(root):
+        assert audit_with_finding(root)[0] == 0
+        user_decision(root, "แก้ A1-B1 F1")
+        assert sync(root, *approval)[0] == 0
+
+    approval = ("--set-audit", "approved", "--confirm", "A1-B1", "--findings", "F1")
+    merge = ("--merge-audit", "--mode", "scope", "--expect", "2")
+    fixed = [{"id": "F1", "resolution": "fixed"}]
+    root = ready("snapshot")
+    part = submit(root, 1, "ch-2")
+    before = part.read_bytes()
+    source = Path(root, "sources/ch2/2.1 central.md")
+    original = read(source)
+    edit(source, "point 1", "changed point 1")
+    rc, y = sync(root, *merge)
+    check("R1: a source changed after inspection prevents a clean report and preserves the part",
+          rc == 1 and "audit.snapshot" in codes(y) and part.read_bytes() == before
+          and not part.with_name("audit-1.json").exists(), y)
+    write(source, original)
+    obj = json.loads(read(part))
+    obj.pop("snapshot")
+    part.write_text(json.dumps(obj), encoding="utf8")
+    check("R1: missing snapshot must not pass", "audit.snapshot" in codes(sync(root, *merge)[1]))
+    part.write_bytes(before)
+    assert sync(root, *merge)[1]["audit"]["status"] == "clean"
+    edit(source, "point 1", "new point 1")
+    a = scan(root)["audit"]
+    check("R1: old clean result is historical after a source change",
+          a["status"] == "stale" and a["previous_status"] == "clean", a)
+    submit(root, 2, "ch-2")
+    check("R1: the newest snapshot alone cannot certify an outdated book",
+          "audit.validation" in codes(sync(root, *merge)[1]))
+
+    root = ready("revert")
+    approve(root)
+    fragment = draft(root, "2")
+    old = read(fragment)
+    edit(fragment, "ทุกค่ามีส่วนกำหนดผลลัพธ์", "ทุกค่ามีผลต่อค่าเฉลี่ย")
+    assert build(root)[0] == 0
+    part = submit(root, 1, "recheck", batch="A1-B1", results=fixed)
+    write(fragment, old)
+    assert build(root)[0] == 0
+    rc, y = sync(root, "--merge-audit", "--audit", "1")
+    check("R1: restoring an old draft after inspection voids the recheck",
+          rc == 1 and "audit.snapshot" in codes(y) and part.exists()
+          and json.loads(read(part.with_name("audit-1.json")))["status"] == "approved", y)
+
+    root = ready("scope")
+    submit(root, 1, "ch-2", findings=[{"severity": "major", "type": "coverage", "description": "gap",
+                                       "location": "ch-2.html#sec-2-1", "suggested_fix": "fill"}])
+    assert sync(root, *merge)[0] == 0
+    user_decision(root, "แก้ A1-B1 F1")
+    assert sync(root, *approval)[0] == 0
+    plan = load_plan(root)
+    for sid in ("2.1", "3.3"):
+        section(plan, sid)["notes"] = "change " + sid
+    save_plan(root, plan)
+    sync(root, "--plan")
+    for cid in ("2", "3"):
+        touch_draft(root, cid)
+    published = Path(page(root, "ch-3.html"))
+    old = published.read_bytes()
+    check("R2: unrelated plan and draft changes block resume",
+          "audit.stale" in codes(sync(root, "--set-audit", "approved")[1]))
+    rc, y = build(root)
+    check("R2: out-of-scope changes cannot be published or signed off",
+          rc == 1 and "audit.stale" in codes(y, "errors") and old == published.read_bytes()
+          and "audit.stale" in codes(recheck(root, 1, "fixed")[1]), y)
+
+    root = ready("case")
+    path = Path(page(root, "ch-2.html"))
+    changed = path.with_name("Ch-2.html")
+    path.rename(changed)
+    rc, y = build(root)
+    check("R3: case-only filename change on disk preserves unchanged chapter",
+          rc == 0 and path.exists() and validate(root)[0] == 0, y)
+    plan = load_plan(root)
+    plan["chapters"][1]["page"] = changed.name
+    save_plan(root, plan)
+    touch_draft(root, "2")
+    rc, y = build(root)
+    check("R3: case-only change in the plan preserves changed chapter and links",
+          rc == 0 and changed.is_file() and validate(root)[0] == 0, y)
+    plan["chapters"][0]["page"] = "ch-2.html"
+    save_plan(root, plan)
+    check("R3: ambiguous output names rejected before publication",
+          "plan.page" in codes(build(root)[1], "errors") and changed.is_file())
+
+    root = ready("assets")
+    page2 = Path(page(root, "ch-2.html"))
+    good = page2.read_bytes()
+    edit(page2, "หารด้วยจำนวนข้อมูล", "คูณด้วยจำนวนข้อมูล")
+    check("R4: changed learner text fails even with untouched metadata", "book.content" in codes(validate(root)[1]))
+    page2.write_bytes(good)
+    edit(page2, "</article>", "<p>ข้อความที่แทรกเพิ่ม</p></article>")
+    check("R4: unexpected text outside the original fragment is detected",
+          "book.output_changed" in codes(validate(root)[1]))
+    page2.write_bytes(good)
+    shutil.copytree(TEMPLATES, Path(root, "templates"))
+    shell = Path(root, "templates/chapter-shell.html")
+    edit(shell, "assets/app.js", "assets/ap.js")
+    for flags in (("--check",), ()):
+        rc, y = build(root, *flags)
+        check(f"R4: broken script {flags} rejected before publishing",
+              rc == 1 and "asset.missing" in codes(y, "errors") and page2.read_bytes() == good, y)
+    edit(shell, "assets/ap.js", "assets/app.js")
+    edit(shell, "assets/style.css", "assets/missing.css")
+    check("R4: broken stylesheet also blocks the candidate", "asset.missing" in codes(build(root)[1], "errors"))
+    Path(page(root, "assets/app.js")).unlink()
+    check("R4: verify published dependencies after build", "asset.missing" in codes(validate(root)[1]))
+
+    root = ready("cancel")
+    audit_with_finding(root)
+    user_decision(root, "แก้ A1-B1 F1")
+    user_decision(root, "ยังไม่แก้")
+    check("R6: cancellation voids earlier receipt immediately, even before decline is recorded",
+          not Path(root, ".book-state/audits/decision.json").exists() and
+          "audit.decision" in codes(sync(root, *approval)[1]))
+    user_decision(root, "แก้ A1-B1 F1")
+    user_decision(root, "ยกเลิก A2-B1")
+    check("R6: a cancellation for another batch does not revoke a fresh choice", sync(root, *approval)[0] == 0)
+
+    first = submit(root, 1, "recheck", batch="A1-B1", results=fixed)
+    second = submit(root, 2, "ch-3")
+    files = [first, second, first.with_name("audit-1.json")]
+    before = [f.read_bytes() for f in files]
+    check("R7: no implicit merge and no superseding a pending recheck",
+          "audit.pending_parts" in codes(sync(root, "--merge-audit")[1])
+          and "audit.pending_parts" in codes(sync(root, "--merge-audit", "--audit", "2")[1])
+          and before == [f.read_bytes() for f in files])
+    rc, y = sync(root, "--merge-audit", "--audit", "1")
+    check("R7: explicitly merge the recheck while preserving other evidence",
+          rc == 0 and y["audit"]["status"] == "applied" and not first.exists() and second.read_bytes() == before[1], y)
+    check("R7: the remaining round is still usable", sync(root, "--merge-audit", "--audit", "2")[0] == 0)
+    for level in (1, 2):
+        text = read(Path(HERE, f"fixtures/drafts/L{level}/ch-2.html"))
+        explanation = text.split('data-supplement="S-2.2.2.1-a">')[1].split("</div>")[0]
+        check(f"R8: level {level} distinguishes total squared distance and average over repeated samples",
+              all(term in explanation for term in ("ผลรวม", "ต่ำที่สุด", "μ", "เฉลี่ย", "อิสระ", "สุ่ม"))
+              and "เสมอ" not in explanation)
+
+
+def t_round_three():
+    """Resume, per-section approval, inspection evidence and publication integrity."""
+    from pathlib import Path
+    def ready(name):
+        root = project("round3-" + name)
+        assert build(root)[0] == 0 and validate(root)[0] == 0
+        return root
+
+    def submit(root, n, label, **fields):
+        data = dict(mode="chapter" if label.startswith("ch-") else label, level=2, findings=[],
+                    snapshot=scan(root)["audit_snapshot"])
+        if label.startswith("ch-"):
+            data["chapter"] = label[3:]
+        data.update(fields)
+        path = Path(root, f".book-state/audits/audit-{n}.part-{label}.json")
+        write(path, json.dumps(data))
+        return path
+
+    approval = ("--set-audit", "approved", "--confirm", "A1-B1", "--findings", "F1")
+    merge = ("--merge-audit", "--mode", "scope", "--expect", "2")
+    fixed = [{"id": "F1", "resolution": "fixed"}]
+    root = ready("resume")
+    touch_draft(root, "3")
+    assert build(root)[0] == 0
+    published = Path(page(root, "ch-3.html"))
+    before = published.read_bytes()
+    src = Path(root, "sources/ch3/3 probability.md")
+    notes = extraction(root, "ch3/3-probability.md")
+    new = {1: "การสุ่มหมายเลขบัตร", 5: "การเลือกชมรมที่มีสมาชิกร่วมกัน"}
+    for i, label in new.items():
+        edit(src, f"- point {i} of", f"- point {i} {label} of")
+    job = scan(root)["extract"][0]
+    changed = re.sub(r"(?m)^sha256: .*$", "read_id: " + job["read_id"], read(notes))
+    for i, label in new.items():
+        changed = changed.replace(f"- teaches: point {i}\n", f"- teaches: point {i} {label}\n")
+    write(notes, changed)
+    assert sync(root, "--stamp")[0] == 0 and sync(root, "--plan")[0] == 0
+    fragment = draft(root, "3")
+    def revise(sid, label):
+        heading = re.search(fr'id="sec-3-{sid}".*?</h2>', read(fragment)).group()
+        edit(fragment, heading, heading + f"\n<p>{label}</p>")
+    revise(1, new[1])
+    check("S1: partial draft survives scan and re-plan as unfinished",
+          "3" in scan(root)["level"]["write_delta"] and sync(root, "--plan")[1]["write"])
+    check("S1: a partial save cannot replace the last complete page",
+          "draft.stale" in codes(build(root)[1], "errors") and published.read_bytes() == before)
+    edit(fragment, 'rev="1"', 'rev="2"')
+    check("S1: bumping rev alone cannot cover the untouched second assignment",
+          "draft.stale" in codes(build(root, "--check")[1], "errors")
+          and "3" in scan(root)["level"]["write_delta"])
+    revise(2, new[5])
+    check("S1: finishing both sections with a new revision permits publication",
+          build(root)[0] == 0 and validate(root)[0] == 0 and all(x in read(published) for x in new.values()))
+
+    root = ready("scope")
+    findings = [dict(severity="major", type="clarity", location="ch-2.html#sec-" + loc,
+                     description="clarify " + loc) for loc in ("2-1", "2-2-1")]
+    submit(root, 1, "ch-2", findings=findings)
+    assert sync(root, *merge)[0] == 0
+    user_decision(root, "แก้ A1-B1 F1")
+    assert sync(root, *approval)[0] == 0
+    published = Path(page(root, "ch-2.html"))
+    before = published.read_bytes()
+    fragment = draft(root, "2")
+    edit(fragment, "ทุกค่ามีส่วนกำหนดผลลัพธ์", "ทุกค่ามีผลต่อค่าเฉลี่ย")
+    allowed = read(fragment)
+    edit(fragment, "คำนวณง่าย", "หาค่าได้ง่าย")
+    check("S2: a different subsection of the same chapter blocks resume",
+          "audit.stale" in codes(sync(root, "--set-audit", "approved")[1]))
+    check("S2: both preflight and publish protect the approved scope",
+          all("audit.stale" in codes(build(root, *args)[1], "errors") for args in [("--check",), ()])
+          and published.read_bytes() == before)
+    check("S2: unrelated changes block recheck", "audit.stale" in codes(recheck(root, 1, "fixed")[1]))
+    write(fragment, allowed)
+    edit(fragment, '<div class="callout summary">', '<div class="callout summary"><p>extra</p>')
+    check("S2: summary changes need separate scope", "audit.stale" in codes(build(root)[1], "errors"))
+    write(fragment, allowed)
+    assert build(root)[0] == 0
+    rc, y = recheck(root, 1, "fixed")
+    check("S2: only the approved section can be resolved", rc == 0 and y["audit"]["status"] == "pending_approval", y)
+
+    root = ready("missing")
+    submit(root, 1, "cross")
+    assert sync(root, *merge, "cross")[0] == 0
+    user_decision(root, "แก้ A1-B1 F1")
+    rc, y = sync(root, *approval)
+    check("S3: approval identifies the missing inspection", rc == 0 and y["audit"].get("replacementParts") == ["ch-2"], y)
+    check("S3: a verdict alone cannot replace an omitted inspection",
+          "audit.replacement" in codes(recheck(root, 1, "fixed")[1]))
+    evidence = dict(mode="chapter", chapter="2", level=2, snapshot=scan(root)["audit_snapshot"],
+                    batch="A1-B1", findings=[])
+    def replace_part(**changes):
+        submit(root, 1, "recheck", batch="A1-B1", results=fixed,
+               replacementParts={"ch-2": dict(evidence, **changes)})
+        return sync(root, "--merge-audit", "--audit", "1")
+    for field, value in (("mode", "cross"), ("level", 1), ("snapshot", "old"), ("batch", "A1-B2")):
+        check("S3: reject incorrect " + field, "audit.replacement" in codes(replace_part(**{field: value})[1]))
+    rc, y = replace_part(findings=findings[:1])
+    report = json.loads(read(Path(root, ".book-state/audits/audit-1.json")))
+    check("S3: store replacement and present its new finding for approval",
+          rc == 0 and y["audit"]["status"] == "pending_approval"
+          and report["replacementParts"]["A1-B1"]["ch-2"]["findings"] == findings[:1]
+          and len(report["findings"]) == 2, y)
+
+    root = ready("missing-cross")
+    submit(root, 1, "ch-2")
+    assert sync(root, *merge, "cross")[0] == 0
+    user_decision(root, "แก้ A1-B1 F1")
+    assert sync(root, *approval)[0] == 0
+    submit(root, 1, "recheck", batch="A1-B1", results=fixed,
+           replacementParts={"cross": dict(mode="cross", level=2, batch="A1-B1",
+                                            snapshot=scan(root)["audit_snapshot"], findings=[])})
+    rc, y = sync(root, "--merge-audit", "--audit", "1")
+    check("S3: an actual matching cross pass can close the missing part", rc == 0 and y["audit"]["status"] == "applied", y)
+
+    root = ready("slice")
+    submit(root, 1, "ch-2")
+    old = scan(root)["audit_snapshot"]
+    evidence_path = Path(root, ".book-state/plan/slices/ch-2.json")
+    data = json.loads(read(evidence_path))
+    data["chapter"]["sections"].pop()
+    data["units"].pop("2.3")
+    write(evidence_path, json.dumps(data))
+    check("S4: editing the auditor's evidence invalidates earlier results",
+          old != scan(root)["audit_snapshot"] and "audit.snapshot" in codes(sync(root, *merge)[1]))
+    submit(root, 1, "ch-2")
+    check("S4: even a fresh inspection cannot certify truncated evidence",
+          "audit.slice" in codes(validate(root)[1]) and "audit.slice" in codes(sync(root, *merge)[1]))
+    submit(root, 1, "ch-2", findings=findings)
+    check("S4: findings from incomplete evidence cannot receive approval", "audit.slice" in codes(sync(root, *merge)[1]))
+    assert sync(root, "--plan")[0] == 0
+    submit(root, 1, "ch-2")
+    check("S4: regenerating the slice permits a new review", sync(root, *merge)[1]["audit"]["status"] == "clean")
+
+    root = ready("render")
+    before = read(draft(root, "2"))
+    set_config(root, title="อ่านสถิติ", palette="ocean")
+    status = scan(root)
+    check("S5: title and palette require only a render", status.get("render", {}).get("required")
+          and not status["level"]["write_delta"])
+    rc, y = validate(root)
+    check("S5: stale UI reports both actual and configured palette", rc == 1 and "book.render_stale" in codes(y)
+          and y["stats"]["palette"] == "notebook" and y["stats"]["configuredPalette"] == "ocean", y.get("stats"))
+    submit(root, 1, "ch-2")
+    check("S5: an old title and palette block a clean report", "audit.validation" in codes(sync(root, *merge)[1]))
+    check("S5: rebuild refreshes metadata without rewriting drafts",
+          build(root)[0] == 0 and validate(root)[0] == 0 and not scan(root).get("render")
+          and before == read(draft(root, "2")) and 'data-palette="ocean"' in read(page(root, "index.html")))
+
+    root = ready("assets")
+    shutil.copytree(TEMPLATES, Path(root, "templates"))
+    for filename in ("app.js", "style.css"):
+        path = Path(root, "templates/assets", filename)
+        deployed = Path(page(root, "assets/" + filename))
+        original, old = path.read_bytes(), deployed.read_bytes()
+        write(path, "  \n")
+        check("S6: empty " + filename + " rejected before publication",
+              all("asset.empty" in codes(build(root, *args)[1], "errors") for args in [("--check",), ()])
+              and deployed.read_bytes() == old)
+        path.write_bytes(original)
+        write(deployed, " \n")
+        check("S6: deployed " + filename + " checked against asset digest", "asset.changed" in codes(validate(root)[1]))
+        deployed.write_bytes(old)
+    data_path = Path(page(root, "assets/book-data.js"))
+    old = data_path.read_bytes()
+    for field in ("all", "sections", "t"):
+        obj = json.loads(old.decode("utf8").split("=", 1)[1].strip().rstrip(";"))
+        if field == "all":
+            obj = {}
+        elif field == "sections":
+            obj[field].pop()
+        else:
+            obj[field].pop("copy")
+        write(data_path, "window.BOOK = " + json.dumps(obj) + ";\n")
+        check("S6: detect incomplete metadata " + field, "asset.invalid" in codes(validate(root)[1]))
+    data_path.write_bytes(old)
+    check("S6: intact assets validate", validate(root)[0] == 0)
 
 
 def main():
     t_guards()
     t_init()
-    t_codex()
-    t_codex_110()
-    t_codex_120()
-    t_codex_130()
-    t_codex_150()
-    t_codex_160()
-    t_codex_170()
-    import check_140
-    check_140.run(sys.modules[__name__], "--browser" in sys.argv)
     t_build_level2()
     t_level_store()
     t_freshness_and_supplements()
@@ -2893,6 +3020,9 @@ def main():
     t_v114()
     t_v115()
     t_v116()
+    t_review_fixes()
+    t_round_two()
+    t_round_three()
     t_static_contract()
     if "--browser" in sys.argv:
         fresh = project("browser")

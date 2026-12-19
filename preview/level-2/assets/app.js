@@ -1,4 +1,4 @@
-/* Codex Book Kit — behaviour. No dependencies.
+/* Book Kit — behaviour. No dependencies.
    Needs: window.BOOK (assets/book-data.js, written by build_book.py), #toc, #progress,
    #theme-toggle and section anchors id="sec-*" inside <main>. All UI strings come from BOOK.t. */
 (function () {
@@ -8,23 +8,17 @@
   var T = BOOK.t || {};
   var KEY = "hbk:" + BOOK.slug + ":";
 
-  var progressFields = ["read", "last", "idEpoch", "resetEpoch"];
-  var progressKey = KEY + "L" + BOOK.level + ":";
+  var edition = "L" + (BOOK.level || 2) + ":";
   function storageKey(k) {
-    return (progressFields.indexOf(k) >= 0 ? progressKey : KEY) + k;
+    return KEY + (/^(read|last|idEpoch|readTitles)$/.test(k) ? edition : "") + k;
   }
-  // Pre-1.7 progress lacked a level. Copy once into the first opened edition.
-  // Leave the original intact for older books and never revive it after a reset.
+  // Import earlier shared progress once, into the first edition opened after updating.
   try {
-    if (!localStorage.getItem(KEY + "progressMigrated")) {
-      progressFields.forEach(function (k) {
-        var old = localStorage.getItem(KEY + k);
-        if (old !== null && localStorage.getItem(progressKey + k) === null) {
-          localStorage.setItem(progressKey + k, old);
-        }
-      });
-      localStorage.setItem(KEY + "progressMigrated", String(BOOK.level));
-    }
+    ["read", "last", "idEpoch"].forEach(function (k) {
+      var old = localStorage.getItem(KEY + k);
+      if (old !== null && localStorage.getItem(storageKey(k)) === null) localStorage.setItem(storageKey(k), old);
+      if (old !== null) localStorage.removeItem(KEY + k);
+    });
   } catch (e) {}
   function get(k, d) {
     try { var v = localStorage.getItem(storageKey(k)); return v === null ? d : JSON.parse(v); } catch (e) { return d; }
@@ -132,29 +126,11 @@
     if (!tocBtn) return;
     var open = mobile.matches ? body.classList.contains("toc-open") : !root.classList.contains("toc-hidden");
     tocBtn.setAttribute("aria-expanded", String(open));
-    if (toc) {
-      if (!open && toc.contains(doc.activeElement)) tocBtn.focus();
-      toc.inert = !open;
-    }
   }
-  var drawerBackground = [];
   function setDrawer(open) {
-    var wasOpen = body.classList.contains("toc-open");
     body.classList.toggle("toc-open", open);
     if (scrim) scrim.hidden = !open;
     syncTocBtn();
-    if (open && !wasOpen) {
-      setPop(false);
-      drawerBackground = $$(".skip, .topbar > :not(#toc-open), #appearance, main, footer")
-        .filter(function (el) { return !el.inert && !el.contains(toc) && !toc.contains(el); });
-      drawerBackground.forEach(function (el) { el.inert = true; });
-      var first = $("input, a[href], button", toc);
-      if (first) first.focus();
-    } else if (!open && wasOpen) {
-      drawerBackground.forEach(function (el) { el.inert = false; });
-      drawerBackground = [];
-      if (tocBtn) tocBtn.focus();
-    }
   }
   if (tocBtn) {
     tocBtn.addEventListener("click", function () {
@@ -169,16 +145,6 @@
   if (scrim) scrim.addEventListener("click", function () { setDrawer(false); });
   onChange(mobile, function () { setDrawer(false); remeasure(); });
   doc.addEventListener("keydown", function (e) {
-    if (e.key === "Tab" && body.classList.contains("toc-open")) {
-      var stops = [tocBtn].concat($$("input, button, a[href]", toc).filter(function (el) {
-        return !el.disabled && el.tabIndex >= 0 && el.getClientRects().length;
-      }));
-      var index = stops.indexOf(doc.activeElement);
-      if (index < 0 || (e.shiftKey ? index === 0 : index === stops.length - 1)) {
-        e.preventDefault();
-        stops[e.shiftKey ? stops.length - 1 : 0].focus();
-      }
-    }
     if (e.key !== "Escape") return;
     if (pop && !pop.hidden) { setPop(false); if (popBtn) popBtn.focus(); }
     if (body.classList.contains("toc-open")) { setDrawer(false); if (tocBtn) tocBtn.focus(); }
@@ -246,7 +212,7 @@
   (function () {
     var history = BOOK.idHistory || [], epoch = get("idEpoch", 0);
     if (typeof epoch !== "number" || epoch < 0) epoch = 0;
-    if (epoch >= history.length) { if (epoch > history.length) set("idEpoch", history.length); return; }
+    if (epoch > history.length) epoch = history.length;
     function remap(id, map) {
       var best = null, k;
       for (k in map) {
@@ -261,45 +227,22 @@
       stored = stored.map(step);
       if (last && last.id) last.id = step(last.id);
     }
-    if (stored.length) set("read", stored);
+    // Reconcile deletions, page moves and re-used IDs even without a renumber event.
+    var titles = get("readTitles", {}) || {};
+    function survives(id) {
+      return !!hrefById[id] && (epoch < history.length || !titles[id] || titles[id] === titleById[id]);
+    }
+    stored = stored.filter(survives);
+    set("read", stored);
+    set("readTitles", titleById);
     if (last && last.id) {
-      if (hrefById[last.id]) { last.href = hrefById[last.id]; last.title = titleById[last.id] || ""; set("last", last); }
+      if (survives(last.id)) { last.href = hrefById[last.id]; last.title = titleById[last.id] || ""; set("last", last); }
       else del("last");
     }
     set("idEpoch", history.length);
   })();
-  // A removal may have no renumbering entry. Resolve against the live TOC on every load.
-  var recent = get("last", null);
-  if (recent && hrefById[recent.id]) {
-    recent.href = hrefById[recent.id];
-    recent.title = titleById[recent.id] || "";
-    set("last", recent);
-  } else if (recent) del("last");
   var read = {};
-  (get("read", []) || []).forEach(function (id) { if (hrefById[id]) read[id] = 1; });
-  if (get("read", null)) set("read", Object.keys(read));
-
-  var resetEpoch = get("resetEpoch", null);
-  function syncRead() {
-    var epoch = get("resetEpoch", null);
-    if (epoch !== resetEpoch) {
-      resetEpoch = epoch;
-      read = {};
-      seen = {};
-      armed = false;
-      if (resume) resume.hidden = true;
-    }
-    var stored = get("read", []);
-    if (Array.isArray(stored)) stored.forEach(function (id) { if (hrefById[id]) read[id] = 1; });
-  }
-  window.addEventListener("storage", function (event) {
-    if (event.key !== progressKey + "read" && event.key !== progressKey + "resetEpoch") return;
-    syncRead();
-    paintRead();
-  });
-  window.addEventListener("pageshow", function (event) {
-    if (event.persisted) { syncRead(); paintRead(); }
-  });
+  (get("read", []) || []).forEach(function (id) { read[id] = 1; });
 
   function paintRead() {
     var total = sections.length, done = 0, per = {};
@@ -342,9 +285,33 @@
   var tops = [], endY = 0, spyOffset = 96, dirty = true, ticking = false, current = null;
   /* a section counts as read once its end has been scrolled past — and only after the reader
      has scrolled or stayed a few seconds, so merely opening a page marks nothing */
-  var armed = false, seen = {};
-  var landing = location.hash.indexOf("#sec-") === 0 ? headIds.indexOf(location.hash.slice(5).replace(/-/g, ".")) : -1;
-  var firstScroll = true;
+  var armed = false, visibleSince = {}, visited = {}, visitTimer = null;
+  var dwell = 800;
+  // Anchor jumps and fast scrolling can skip entire sections. Require a visible
+  // portion of each section for a continuous interval before counting its end.
+  function trackVisits(sy, vh) {
+    clearTimeout(visitTimer);
+    if (doc.hidden) { visibleSince = {}; return; }
+    var now = Date.now(), next = Infinity;
+    for (var j = 0; j < heads.length; j++) {
+      var id = headIds[j], end = j + 1 < tops.length ? tops[j + 1] : endY;
+      if (visited[id] || read[id]) continue;
+      var visible = Math.min(end, sy + vh) - Math.max(tops[j], sy + spyOffset);
+      if (visible < Math.min(vh * 0.25, (end - tops[j]) * 0.6) || visible <= 0) {
+        delete visibleSince[id];
+        continue;
+      }
+      if (!visibleSince[id]) visibleSince[id] = now;
+      var remaining = dwell - (now - visibleSince[id]);
+      if (remaining <= 0) visited[id] = true;
+      else next = Math.min(next, remaining);
+    }
+    if (next < Infinity) visitTimer = setTimeout(schedule, next + 1);
+  }
+  doc.addEventListener("visibilitychange", function () {
+    visibleSince = {};
+    schedule();
+  });
   var pageName = location.pathname.split("/").pop() || "index.html";
 
   function measure() {
@@ -383,22 +350,14 @@
     if (atEnd && max > 0) idx = tops.length - 1;      /* the last section can never reach the top */
     else if (idx < 0 && heads[0].tagName === "H1") idx = 0;   /* a chapter without subsections */
     setCurrent(idx >= 0 ? headIds[idx] : null);
-    // A jump past an unseen heading is not evidence of reading it.
-    for (var k = 0; k < heads.length; k++) {
-      if (k < landing) continue;
-      if (tops[k] >= sy - 2 && tops[k] < sy + vh - 16) seen[headIds[k]] = true;
-    }
-    if (!armed) return;
+    trackVisits(sy, vh);
+    if (!armed || doc.hidden) return;
     var mark = sy + vh * 0.6, changed = false;
     for (var j = 0; j < heads.length; j++) {
       var end = j + 1 < tops.length ? tops[j + 1] : endY;
-      if (seen[headIds[j]] && (atEnd || end <= mark) && !read[headIds[j]]) { read[headIds[j]] = 1; changed = true; }
+      if (visited[headIds[j]] && (atEnd || end <= mark) && !read[headIds[j]]) { read[headIds[j]] = 1; changed = true; }
     }
-    if (changed) {
-      syncRead();
-      if (armed) set("read", Object.keys(read));
-      paintRead();
-    }
+    if (changed) { set("read", Object.keys(read)); paintRead(); }
   }
   function schedule() {
     if (ticking) return;
@@ -406,17 +365,11 @@
     if (window.requestAnimationFrame) window.requestAnimationFrame(onScroll); else setTimeout(onScroll, 16);
   }
   function remeasure() { dirty = true; schedule(); }
-  window.addEventListener("scroll", function () {
-    if (!firstScroll || !location.hash) landing = -1;
-    firstScroll = false;
-    armed = true;
-    schedule();
-  }, { passive: true });
+  window.addEventListener("scroll", function () { armed = true; schedule(); }, { passive: true });
   window.addEventListener("resize", remeasure);
   window.addEventListener("load", remeasure);
   if (doc.fonts && doc.fonts.ready && doc.fonts.ready.then) doc.fonts.ready.then(remeasure);
-  var openingEpoch = resetEpoch;
-  setTimeout(function () { if (openingEpoch === resetEpoch) { armed = true; schedule(); } }, 5000);
+  setTimeout(function () { armed = true; schedule(); }, 5000);
 
   /* ---------- index page: continue where you stopped ---------- */
   var resume = doc.getElementById("resume-link"), last = get("last", null);
@@ -431,13 +384,9 @@
   if (reset) {
     reset.addEventListener("click", function () {
       if (!window.confirm(T.reset_confirm || "Reset reading progress?")) return;
-      read = {};
-      seen = {};
-      armed = false;
+      read = {}; visited = {}; visibleSince = {}; armed = false;
       del("read");
       del("last");
-      resetEpoch = Date.now();
-      set("resetEpoch", resetEpoch);
       if (resume) resume.hidden = true;
       paintRead();
     });

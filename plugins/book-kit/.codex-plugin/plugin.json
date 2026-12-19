@@ -1,0 +1,21 @@
+{
+  "name": "book-kit",
+  "version": "2.0.0",
+  "description": "Turn course sources into traceable Thai or multilingual HTML study books, revise changed chapters and audit before fixes.",
+  "author": {
+    "name": "jjwxwv"
+  },
+  "interface": {
+    "displayName": "Book Kit",
+    "shortDescription": "สร้างและอัปเดตหนังสือเรียน HTML จากเอกสารของคุณ",
+    "longDescription": "จัดบทและหัวข้อย่อยจาก PDF, PPTX, DOCX และ Markdown เลือกฉบับอ่านสอบหรือเรียนละเอียด ตรวจความครบถ้วน และยืนยันก่อนแก้ตามผลตรวจ",
+    "category": "Productivity",
+    "brandColor": "#14655F",
+    "defaultPrompt": [
+      "สร้างหนังสือ HTML จาก sources/ สำหรับอ่านสอบ",
+      "อัปเดตหนังสือเฉพาะส่วนที่เปลี่ยน",
+      "ตรวจหนังสือและรายงานโดยยังไม่แก้ไข"
+    ]
+  },
+  "skills": "./skills/"
+}

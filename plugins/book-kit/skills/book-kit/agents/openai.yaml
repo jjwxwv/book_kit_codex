@@ -1,4 +1,4 @@
 interface:
   display_name: "Book Kit"
-  short_description: "สร้างและอัปเดตหนังสือ HTML จากเอกสารเรียน"
-  default_prompt: "ใช้ $book-kit สร้างหนังสือภาษาไทยระดับ 2 จาก sources/ แล้วรายงานผลตรวจให้ฉันก่อนแก้ไข"
+  short_description: "สร้าง อัปเดต และตรวจหนังสือเรียน HTML จากเอกสาร"
+  default_prompt: "ใช้ $book-kit สร้างหนังสือเรียน HTML จาก sources/ ระดับ 2 แล้วรายงานผลตรวจ"

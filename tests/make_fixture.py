@@ -16,7 +16,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-SCRIPTS = os.path.join(REPO, "plugins", "book-kit", "scripts")
+SCRIPTS = os.path.join(REPO, "plugins", "book-kit", "skills", "book-kit", "scripts")
 FIX = os.path.join(HERE, "fixtures")
 TITLE = "สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล"
 
@@ -46,7 +46,7 @@ UNIT_NOTES = {
 
 def run(script, *args, root):
     """Run a kit script against a project; returns CompletedProcess (stdout is JSON for most scripts)."""
-    return subprocess.run([sys.executable, "-B", "-X", "utf8", os.path.join(SCRIPTS, script), *args, "--root", root],
+    return subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args, "--root", root],
                           capture_output=True, text=True, encoding="utf-8")
 
 
@@ -96,8 +96,7 @@ def extraction_text(src, chapter, units, ext, stamped=True):
     lines += ["---", "", "# Overview", "", "Synthetic fixture extraction.", "", "# Units", ""]
     for u in range(1, units + 1):
         note = UNIT_NOTES.get((ext, u), {})
-        loc = "1-3" if u == 1 else str(u + 2)
-        lines += [f"## U{u} [l.{loc}] (important) point {u}", f"- teaches: point {u}", "- visual: none"]
+        lines += [f"## U{u} [§{u}] (important) point {u}", f"- teaches: point {u}", "- visual: none"]
         if note.get("flags"):
             lines.append(f"- flags: {note['flags']}")
         if note.get("keys"):

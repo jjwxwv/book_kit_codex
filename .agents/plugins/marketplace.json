@@ -1,7 +1,7 @@
 {
-  "name": "jjwxwv-books",
+  "name": "jjwxwv-books-v2",
   "interface": {
-    "displayName": "JJWXWV Books"
+    "displayName": "JJWXWV Books 2"
   },
   "plugins": [
     {

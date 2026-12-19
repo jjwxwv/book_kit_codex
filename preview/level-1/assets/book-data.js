@@ -1,9 +1,17 @@
 window.BOOK = {
- "kit": "1.7.0",
+ "renderSignature": "f52fe0fe068e23a5b917712c5589b49a0594ab14734f205316247e2c0fa0751b",
+ "kit": "2.0.0",
  "slug": "สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล",
  "title": "สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล",
  "language": "th",
  "level": 1,
+ "pageHashes": {
+  "ch-1.html": "8bea94c01bd76b060ca6f9003b6f7d9d8bb4d93a9ce46b0552e21903e9bcb284",
+  "ch-2.html": "34aa0de05e299ce3fbb82e6880b56f513fe71e7bd8388db0a9db28db37db97c7",
+  "ch-3.html": "4589dfdbebbaa7883f114556aa4b1624e5f57985ecb9075ca06b186eea9372a9",
+  "ch-4.html": "9841a63ff81db5998d6125339af18b0919c8da419b067ea2fd05d23acc86c9a1",
+  "index.html": "e0c1ba66c9acf3aff2b47b99038be6abd454ee1423381121df45764675b32fbe"
+ },
  "palette": "notebook",
  "palettes": [
   {
@@ -148,6 +156,23 @@ window.BOOK = {
   "theme_auto": "ธีมตามระบบ",
   "theme_light": "ธีมสว่าง",
   "theme_dark": "ธีมมืด",
-  "reset_confirm": "ล้างสถานะการอ่านเฉพาะระดับนี้ใช่ไหม"
+  "reset_confirm": "ล้างสถานะการอ่านทั้งหมดของหนังสือเล่มนี้ใช่ไหม"
+ },
+ "assetHashes": {
+  "assets/theme.css": "b76bf1e60f2bfd6f45ef5e4a5c9bfb198fc4e68ca4a392e8043eaa1a84ec8606",
+  "assets/app.js": "9eea3bb039f19d00bf7cb00b605db229c502ec9afcc025484f1739bd6e4689dc",
+  "assets/fonts/head-thai-500.woff2": "7e01c133031aba4ca902d81930096f0224d83f808014c1232016b49e0a7ecff6",
+  "assets/fonts/head-thai-600.woff2": "ea935955dc3bccb684f8fb772dbd429250dd0d3dfee9483995a3ee3456471df8",
+  "assets/fonts/head-thai-700.woff2": "0862e44c00761da16f929a078d2c6d5ed302b9eef84b143bc1c5a1c8a3a31878",
+  "assets/fonts/LICENSE.txt": "e1af34868b760c1d57fa25f4c88eaa5ad2cf8a558597f7e0227df41693f53032",
+  "assets/fonts/text-greek-400.woff2": "02296067bc904d2ad19b49445bdaf6586cc44704e668e16e248f708e5005a290",
+  "assets/fonts/text-greek-600.woff2": "0a9ebd9019415ee9f161b38fb24b5ee7736e2c8b85bf1e79e1e4c7c0010d55cb",
+  "assets/fonts/text-latin-400.woff2": "19a631995a44d5d696f440dbbbb2cab70c5f89b92d828b3defabbcb759031afd",
+  "assets/fonts/text-latin-500.woff2": "498fbabeda1dea504760c9a9c88d4e7e0c021a31818b2c66b6304bb11eea9485",
+  "assets/fonts/text-latin-600.woff2": "1106b691fffe3912f6bef1b331bd874b8dda7da52a6de6a2a5a91a44c4c9f7a2",
+  "assets/fonts/text-latin-700.woff2": "47eb0fe82a8b96cc5f1ac057e2edad4d2550d6b73d4aa030697bf1678047c526",
+  "assets/fonts/text-thai-400.woff2": "1e0f087b0917d38f19ffaf88ec9ae2ed28bc90d3cefa2bbb057386f28855b8e7",
+  "assets/fonts/text-thai-600.woff2": "b6a8330a2b1811a9e32d771ccc65d34911596dd0d802153e6547f81be6f709ce",
+  "assets/style.css": "5a433950f8ffc2f22bf5b01fa9c66d60a5264c36ee8b3f64a625084dbf1f6c08"
  }
 };
