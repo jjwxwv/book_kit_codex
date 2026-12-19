@@ -1,0 +1,67 @@
+{
+  "chart": {
+    "source_value_9876_in_chart_xml": [
+      true,
+      true
+    ],
+    "value_in_markdown": [
+      true,
+      true
+    ],
+    "converted_slides_equal": [
+      false,
+      false,
+      true
+    ],
+    "last_lines": [
+      "  - Group1: D41=9876",
+      "  - Group13: D1=1, D2=9876",
+      "  - Group1: D1=100, D2=[blank], D3=300"
+    ],
+    "unread_visuals": null,
+    "reason": "changed",
+    "keep": [
+      {
+        "unit": 3,
+        "at": "s.3"
+      }
+    ],
+    "read_ranges": [
+      "s.1-2"
+    ]
+  },
+  "recheck": {
+    "approved": [
+      "F1"
+    ],
+    "changed_chapters": [
+      1,
+      4
+    ],
+    "stale_before": true,
+    "rechecked": {
+      "fixed": [
+        "F1"
+      ],
+      "still_open": [],
+      "new": []
+    },
+    "status": "applied",
+    "parts": [
+      "ch-1",
+      "ch-2",
+      "ch-3"
+    ],
+    "scope_verified": false,
+    "stale_after": true
+  },
+  "browser": "159.0.4402.55",
+  "offline_pages": 20,
+  "errors": [],
+  "palette": "ocean",
+  "recall_visible": false,
+  "svg_use_bounds": [
+    16,
+    16
+  ]
+}

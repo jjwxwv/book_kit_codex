@@ -26,9 +26,15 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     import kitlib
 
-    level = kitlib.effective_config(kitlib.load_config(str(root))[0])[0]["content"]["level"]
+    raw, error = kitlib.load_config(str(root))
+    if error:
+        return
+    cfg = kitlib.effective_config(raw)[0]
+    level = cfg["content"]["level"]
     _, report = kitlib.audit_latest(str(root), level)
-    if not report or report.get("status") not in kitlib.OPEN_AUDIT:
+    if not report or report.get("status") not in kitlib.OPEN_AUDIT or kitlib.review_blockers(report):
+        return
+    if kitlib.batch_limit_reached(report, cfg):
         return
     code = match[1]
     if (not report.get("snapshot") or code != kitlib.approval_code(report)

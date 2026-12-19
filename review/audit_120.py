@@ -18,7 +18,7 @@ def project(name):
 
 def status(root):
     rc, result = t.validate(root)
-    return {"exit":rc, "problems":t.codes(result), "warnings":t.codes(result, "warnings")}
+    return {"exit":rc, "problems":sorted(set(t.codes(result))), "warnings":sorted(set(t.codes(result, "warnings")))}
 
 def submit(root, labels, mode="full", expect=(), findings=None):
     a = t.scan(root)["audit"]
@@ -31,6 +31,7 @@ def submit(root, labels, mode="full", expect=(), findings=None):
     if expect:
         args += ["--expect", *expect]
     rc, z = t.sync(root,*args)
+    z.get("audit",{}).pop("confirmation",None)
     return {"exit":rc, "codes":t.codes(z), "audit": z.get("audit")}
 
 def run():
@@ -148,6 +149,21 @@ def run():
         body_identical=body==t.read(doc).split("\n",1)[1],build=rc3,validation=status(root),
         source_says_12="60 ÷ 5 = 12 นาที" in t.read(src),notes_say_12="60 ÷ 5 = 12 นาที" in notes,
         published_says_10="50 ÷ 5 = <strong>10 นาที" in page, delta=t.scan(root)["level"]["write_delta"])
+    fixed=update_values(t.read(doc)).replace("50 ÷ 5 = <strong>10","60 ÷ 5 = <strong>12")
+    t.write(doc,fixed)
+    rc4,z4=t.build(root)
+    out["thai_corrected"]=dict(build=rc4, validation=status(root),
+        published_says_12="60 ÷ 5 = <strong>12 นาที" in t.read(t.page(root,"ch-1.html")))
+    root=project("empty-figure")
+    doc=t.draft(root,"3")
+    text=t.read(doc)
+    start=text.index('<figure id="fig-3-3-a"')
+    end=text.index('</figure>',start)
+    text=text[:text.index('>',start)+1]+text[end:]
+    t.write(doc,text)
+    rc,z=t.build(root)
+    out["empty_figure"]=dict(build=rc,validation=status(root),
+        empty_in_page='data-supplement="S-3.3-a"></figure>' in t.read(t.page(root,"ch-3.html")))
     if "--browser" in sys.argv:
         browser_check()
 

@@ -21,9 +21,13 @@ Prints one JSON object the orchestrator routes from, so it never has to read sta
   config           effective values of book.config.json
 --status never touches sources or content. One exception to "no write": a v11.0 project's drafts are
 moved once into the per-level folders (.book-state/drafts/L<level>/), losslessly.
-Exit 0 always (informational); 2 when the directory is not a book project.
+--limit N pages extraction work in source order. Use --limit 0 for counts and --cursor TOKEN
+to resume a page. Counts, approval readiness and error checks always cover the entire project.
+Exit 1 for blocked commits or invalidated cursors, 2 for invalid usage or a non-book project.
 """
 import argparse
+import hashlib
+from bisect import bisect_right
 import json
 import os
 import re
@@ -69,6 +73,80 @@ def diff(old, new):
     return {"added": added, "changed": changed, "removed": removed, "renamed": renamed, "unchanged": unchanged}
 
 
+def change_items(out):
+    """One entry per rename even when the manifest and extractions agree."""
+    seen = {}
+    for label, items in (("manifest", out["diff"]["renamed"]),
+                         ("extraction", out.get("state", {}).get("renames", []))):
+        for row in items:
+            key = (row["from"], row["to"])
+            if key in seen:
+                seen[key]["origin"] = "both"
+            else:
+                seen[key] = dict(row, kind="rename", origin=label)
+    return (list(seen.values())
+            + [{"kind": "removed", "path": path} for path in out["diff"]["removed"]]
+            + [{"kind": "stale", "extraction": path} for path in out.get("state", {}).get("stale", [])])
+
+
+def change_page(out, shas, limit, cursor):
+    items = change_items(out)
+    payload = json.dumps([shas, items], sort_keys=True)
+    revision = "moves-" + hashlib.sha256(payload.encode()).hexdigest()[:24]
+    start = 0
+    if cursor:
+        tag, _, offset = cursor.partition(".")
+        if tag != revision or not offset.isascii() or not offset.isdecimal() or len(offset) > 12:
+            return None
+        start = int(offset)
+        if not 0 < start < len(items):
+            return None
+    batch = items[start:start + limit]
+    end = start + len(batch)
+    return {"changes": batch, "total": len(items), "next_cursor": f"{revision}.{end}" if end < len(items) else None}
+
+
+def page_status(out, shas, limit, cursor):
+    """Page work, never the evidence used to decide whether the book is ready."""
+    paths = sorted(shas)
+    revision = hashlib.sha256(json.dumps(shas, sort_keys=True).encode()).hexdigest()[:24]
+    start = 0
+    if cursor:
+        tag, _, offset = cursor.partition(".")
+        if tag != revision or not offset.isascii() or not offset.isdecimal() or len(offset) > 12 or not 0 < int(offset) < len(paths):
+            return False
+        start = int(offset)
+    pending = out["extract"]
+    # Earlier work can disappear after an extraction. Use source positions, not
+    # offsets in the shrinking work list. The final scan always starts at zero.
+    if start:
+        pending = [item for item in pending if item["path"] >= paths[start]]
+    batch = pending[:limit]
+    more = len(pending) > len(batch)
+    next_cursor = None
+    if more and batch:
+        next_cursor = f"{revision}.{bisect_right(paths, batch[-1]['path'])}"
+    out["page"] = {"total_pending": len(out["extract"]), "returned": len(batch),
+                   "more": more, "next_cursor": next_cursor, "source_revision": revision}
+    out["extract"] = batch
+    # Keep the global counts. Review the complete move/delete list separately.
+    changes = change_items(out)
+    if changes:
+        out["change_review"] = {"total": len(changes), "command": "--status --changes --limit 25"}
+    out["page"]["omitted_diff_lists"] = list(out["diff"])
+    out["diff"] = {}
+    state = out.get("state", {})
+    for field in ("renames", "stale"):
+        if field in state:
+            state[field + "_count"] = len(state.pop(field))
+    for key, field in (("office", "refresh"), ("unnumbered", "files")):
+        if key in out and len(out[key][field]) > max(1, limit):
+            out[key]["count"] = len(out[key][field])
+            out[key][field] = out[key][field][:max(1, limit)]
+            out[key]["truncated"] = True
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group(required=True)
@@ -76,10 +154,23 @@ def main():
     g.add_argument("--read-id", metavar="SOURCE", help="get version tag before a targeted extraction fix")
     g.add_argument("--commit", action="store_true", help="write the manifest")
     ap.add_argument("--root", help="book project root (default: current directory or $BOOK_ROOT)")
+    ap.add_argument("--limit", type=int, help="maximum extraction items to return (0 for summary)")
+    ap.add_argument("--changes", action="store_true", help="page moves, removals and stale notes separately")
+    ap.add_argument("--cursor", help="page.next_cursor from a previous status scan")
     args = ap.parse_args()
+    if args.limit is not None and (args.limit < 0 or args.read_id):
+        ap.error("--limit requires --status or --commit and a nonnegative integer")
+    if args.changes and (not args.status or not args.limit):
+        ap.error("--changes requires --status and a positive --limit")
+    if args.cursor and (not args.status or not args.limit):
+        ap.error("--cursor requires --status and a positive --limit")
     root = kitlib.resolve_root(args.root)
     kitlib.require_book_project(root)
-    migrated = kitlib.migrate_layout(root)
+    raw, cfg_error = kitlib.load_config(root)
+    if cfg_error and args.commit:
+        print(json.dumps({"committed": False, "problems": [kitlib.config_problem(cfg_error)]}, ensure_ascii=False))
+        return 1
+    migrated = [] if cfg_error else kitlib.migrate_layout(root)
 
     sources, unsupported = kitlib.walk_sources(root)
     if args.read_id:
@@ -135,6 +226,13 @@ def main():
     if state:
         state["do"] = "run sync_state.py --sources"
         out["state"] = state
+    if args.changes:
+        result = change_page(out, shas, args.limit, args.cursor)
+        if result is None:
+            print(json.dumps({"problems": [{"code": "scan.cursor", "detail": "Rescan changes from the start."}]}))
+            return 1
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
     out["extract"] = needs["extract"]
     if any(x.get("pages") is None for x in needs["extract"] if x["path"].lower().endswith(".pdf")):
         out["pdf_pages"] = "unknown — pip install pypdf lets the kit check that long PDFs were read to the end"
@@ -154,7 +252,6 @@ def main():
                                               "file to PDF and put the PDF in sources/ if they carry teaching content"}
 
     # config, level, audit
-    raw, cfg_error = kitlib.load_config(root)
     cfg, issues = kitlib.effective_config(raw)
     level = cfg["content"]["level"]
     config = {"level": level, "level_name": kitlib.LEVELS[level]["key"],
@@ -168,12 +265,16 @@ def main():
     notes = ([cfg_error] if cfg_error else []) + [i["detail"] for i in issues]
     if notes:
         config["issues"] = notes
+    if cfg_error:
+        config = {"issues": notes, "blocked": True, "level": None}
     out["config"] = config
 
     lv = {"config": level, "book": None, "book_exists": False, "write_full": [], "write_delta": {}, "current": []}
     out["plan"] = plan_raw is not None
     out["chapters"] = [ch["id"] for ch in plan["chapters"] if re.fullmatch(r"\d+", ch["id"])]
-    if plan_raw is not None:
+    if cfg_error:
+        lv["config"] = None
+    elif plan_raw is not None:
         for cid, w in kitlib.write_plan(root, plan, ext_idx, level).items():
             if w["mode"] == "full":
                 lv["write_full"].append(cid)
@@ -205,6 +306,13 @@ def main():
         pass
     out["level"] = lv
 
+    if args.limit is not None and not page_status(out, shas, args.limit, args.cursor):
+        print(json.dumps({"problems": [{"code": "scan.cursor", "detail": "Sources changed or invalid cursor. Rescan from the start."}]}))
+        return 1
+    if cfg_error:
+        out["audit"] = {"review_id": None, "blocked": True}
+        print(json.dumps(out, indent=2 if args.limit is None else None, ensure_ascii=False))
+        return 0
     audit = kitlib.audit_overview(root, level)
     snapshot = kitlib.audit_snapshot(root, level, shas)
     pending = state or any(needs[k] for k in ("extract", "errors", "unstamped", "refresh"))
@@ -216,17 +324,21 @@ def main():
         audit["approval"] = {"batches": rep.get("batches", 0), "max_batches": cfg["audit"]["max_fix_batches"]}
         if audit["status"] == "approved":
             audit["approval"]["ids"] = rep.get("approved_ids", [])
-        if rep.get("snapshot") and rep["snapshot"] == snapshot:
+        if audit.get("needs_review"):
+            audit["approval"]["blocked"] = True
+        elif kitlib.batch_limit_reached(rep, cfg):
+            audit["approval"].update(blocked=True, reason="audit.batches")
+        elif rep.get("snapshot") and rep["snapshot"] == snapshot:
             audit["approval"]["code"] = kitlib.approval_code(rep)
         else:
             audit["approval"]["stale"] = True
     elif audit.get("status") in ("clean", "applied"):
         _, rep = kitlib.audit_latest(root, level)
-        audit["stale"] = not rep.get("snapshot") or rep["snapshot"] != snapshot
+        audit["stale"] = bool(audit.get("needs_review")) or not rep.get("snapshot") or rep["snapshot"] != snapshot
     out["audit"] = audit
     if migrated:
         out["migrated"] = migrated
-    print(json.dumps(out, indent=2, ensure_ascii=False))
+    print(json.dumps(out, indent=2 if args.limit is None else None, ensure_ascii=False))
     return 0
 
 

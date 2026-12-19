@@ -1,0 +1,23 @@
+{
+  "v130": [
+    "102 = 100",
+    "| A | 10 |"
+  ],
+  "refresh": [
+    "sources/1 สไลด์.pptx",
+    "sources/2 ชี้กำลัง.docx"
+  ],
+  "reasons": [
+    "office_recovered",
+    "office_recovered"
+  ],
+  "blocked": [
+    "office.recovered",
+    "office.recovered"
+  ],
+  "v140": [
+    "10² = 100",
+    "| A | -10 |"
+  ],
+  "unchanged_sources": 2
+}

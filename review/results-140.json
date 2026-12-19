@@ -1,0 +1,510 @@
+{
+  "office": {
+    "source": {
+      "mean_A": -10,
+      "mean_B": 10,
+      "notes": "-12.5 degrees",
+      "ppt_formula": "10² = 100",
+      "docx": [
+        "10² = 100",
+        "x₁"
+      ]
+    },
+    "deck": [
+      "  - 10² = 100",
+      "> notes: -12.5 degrees",
+      "| set | mean | sd |",
+      "| A | -10 | 0.71 |",
+      "| B | 10 | 6.32 |"
+    ],
+    "document": [
+      "",
+      "# DOCX extraction: 2 สูตร.docx",
+      "",
+      "10² = 100",
+      "",
+      "x₁"
+    ],
+    "stamp": 0,
+    "stamp_errors": [],
+    "old_notes": [
+      "office_recovered",
+      "office_recovered"
+    ],
+    "old_errors": [
+      "office.recovered",
+      "office.recovered"
+    ],
+    "after_change_to_positive": {
+      "same_body": false,
+      "scan": [
+        {
+          "reason": "changed",
+          "keep": [
+            {
+              "unit": 1,
+              "at": "s.1"
+            },
+            {
+              "unit": 2,
+              "at": "s.2"
+            },
+            {
+              "unit": 4,
+              "at": "s.4"
+            }
+          ],
+          "read_ranges": [
+            "s.3"
+          ]
+        }
+      ]
+    }
+  },
+  "format_only": {
+    "assigned": {
+      "1": {
+        "mode": "delta",
+        "changed": [
+          "1"
+        ],
+        "added": [],
+        "removed": [],
+        "reordered": false
+      }
+    },
+    "source": "ค่าเฉลี่ยเลขคณิตคือผลรวมของเวลารอหารด้วยจำนวนวันที่บันทึก ได้ 60 ÷ 5 = 12 นาที",
+    "notes": true,
+    "keep": [
+      {
+        "unit": 3,
+        "at": "l.4"
+      }
+    ],
+    "read_ranges": [
+      "l.1-3",
+      "l.5"
+    ],
+    "before": 1,
+    "build": 1,
+    "errors": [
+      "draft.stale"
+    ],
+    "validation": 1,
+    "problems": [
+      "book.stale_page"
+    ],
+    "warnings": [],
+    "visible_unchanged": true,
+    "queue": {
+      "1": {
+        "changed": [
+          "1"
+        ]
+      }
+    },
+    "still_10": true,
+    "correction": {
+      "build": 0,
+      "errors": [],
+      "validation": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "corrected_12": true
+  },
+  "wrong_level_number": {
+    "submitted": [
+      "ch-1",
+      "ch-2",
+      "ch-3",
+      "ch-4",
+      "cross"
+    ],
+    "submitted_level": 1,
+    "exit": 0,
+    "errors": [],
+    "status": "pending_approval",
+    "reported_level": 2,
+    "verified": false,
+    "parts": [],
+    "scope": "book",
+    "summary": {
+      "critical": 5,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": ""
+  },
+  "wrong_level_text": {
+    "submitted": [
+      "ch-1",
+      "ch-2",
+      "ch-3",
+      "ch-4",
+      "cross"
+    ],
+    "submitted_level": "1",
+    "exit": 0,
+    "errors": [],
+    "status": "pending_approval",
+    "reported_level": 2,
+    "verified": false,
+    "parts": [],
+    "scope": "book",
+    "summary": {
+      "critical": 5,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": ""
+  },
+  "wrong_level_invalid": [
+    {
+      "submitted": [
+        "ch-2"
+      ],
+      "submitted_level": null,
+      "exit": 0,
+      "errors": [],
+      "status": "pending_approval",
+      "reported_level": 2,
+      "verified": false,
+      "parts": [],
+      "scope": [
+        "2"
+      ],
+      "summary": {
+        "critical": 5,
+        "major": 0,
+        "minor": 0
+      },
+      "stderr": ""
+    },
+    {
+      "submitted": [
+        "ch-2"
+      ],
+      "submitted_level": 3,
+      "exit": 0,
+      "errors": [],
+      "status": "pending_approval",
+      "reported_level": 2,
+      "verified": false,
+      "parts": [],
+      "scope": [
+        "2"
+      ],
+      "summary": {
+        "critical": 5,
+        "major": 0,
+        "minor": 0
+      },
+      "stderr": ""
+    },
+    {
+      "submitted": [
+        "ch-2"
+      ],
+      "submitted_level": [],
+      "exit": 0,
+      "errors": [],
+      "status": "pending_approval",
+      "reported_level": 2,
+      "verified": false,
+      "parts": [],
+      "scope": [
+        "2"
+      ],
+      "summary": {
+        "critical": 5,
+        "major": 0,
+        "minor": 0
+      },
+      "stderr": ""
+    },
+    {
+      "submitted": [
+        "ch-2"
+      ],
+      "submitted_level": true,
+      "exit": 0,
+      "errors": [],
+      "status": "pending_approval",
+      "reported_level": 2,
+      "verified": false,
+      "parts": [],
+      "scope": [
+        "2"
+      ],
+      "summary": {
+        "critical": 5,
+        "major": 0,
+        "minor": 0
+      },
+      "stderr": ""
+    }
+  ],
+  "scope_chapter": {
+    "submitted": [
+      "ch-2"
+    ],
+    "submitted_level": 2,
+    "exit": 0,
+    "errors": [],
+    "status": "pending_approval",
+    "reported_level": 2,
+    "verified": true,
+    "parts": [
+      "ch-2"
+    ],
+    "scope": [
+      "2"
+    ],
+    "summary": {
+      "critical": 4,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": ""
+  },
+  "scope_with_cross": {
+    "submitted": [
+      "ch-2",
+      "cross"
+    ],
+    "submitted_level": 2,
+    "exit": 0,
+    "errors": [],
+    "status": "pending_approval",
+    "reported_level": 2,
+    "verified": true,
+    "parts": [
+      "ch-2",
+      "cross"
+    ],
+    "scope": [
+      "2",
+      "cross"
+    ],
+    "summary": {
+      "critical": 3,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": ""
+  },
+  "scope_cross": {
+    "submitted": [
+      "cross"
+    ],
+    "submitted_level": 2,
+    "exit": 0,
+    "errors": [],
+    "status": "pending_approval",
+    "reported_level": 2,
+    "verified": true,
+    "parts": [
+      "cross"
+    ],
+    "scope": [
+      "cross"
+    ],
+    "summary": {
+      "critical": 3,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": "",
+    "scan": {
+      "latest": 9,
+      "next": 10,
+      "status": "pending_approval",
+      "level": 2,
+      "open": 3,
+      "mode": "scope",
+      "scope": [
+        "cross"
+      ],
+      "parts": [
+        "cross"
+      ],
+      "scope_verified": true,
+      "prior": {
+        "report": ".book-state/audits/audit-9.json",
+        "parts": {
+          "ch-1": [
+            "F1"
+          ],
+          "ch-3": [
+            "F2"
+          ],
+          "ch-4": [
+            "F3"
+          ]
+        }
+      },
+      "review_id": "279c2fd4520985a752b5534a",
+      "spot_checks": {
+        "2": 3,
+        "3": 3,
+        "4": 2,
+        "1": 2
+      },
+      "approval": {
+        "batches": 0,
+        "max_batches": 5,
+        "code": "A9-80d207d7"
+      }
+    }
+  },
+  "missing_brief": {
+    "validation": [
+      "audit.brief"
+    ],
+    "tag": null,
+    "merge": [
+      "audit.stale"
+    ],
+    "tampered": [
+      "audit.brief"
+    ],
+    "restored": {
+      "build": 0,
+      "errors": [],
+      "validation": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "tag_restored": true
+  },
+  "approval_control": {
+    "exit_without_hook": 1,
+    "errors": [
+      "audit.gate"
+    ],
+    "state": "pending_approval"
+  },
+  "merged_only_L1": {
+    "plan": 1,
+    "plan_errors": [
+      "coverage.merge_target"
+    ],
+    "build": 1,
+    "errors": [
+      "coverage.merge_target",
+      "draft.section_empty"
+    ],
+    "validation": 1,
+    "problems": [
+      "coverage.merge_target",
+      "book.page_missing",
+      "book.page_missing",
+      "book.page_missing",
+      "book.page_missing",
+      "book.index_missing",
+      "book.unverified"
+    ],
+    "warnings": []
+  },
+  "merged_only_L2": {
+    "plan": 1,
+    "plan_errors": [
+      "coverage.merge_target"
+    ],
+    "build": 1,
+    "errors": [
+      "coverage.merge_target",
+      "draft.section_empty"
+    ],
+    "validation": 1,
+    "problems": [
+      "coverage.merge_target",
+      "book.page_missing",
+      "book.page_missing",
+      "book.page_missing",
+      "book.page_missing",
+      "book.index_missing",
+      "book.unverified"
+    ],
+    "warnings": []
+  },
+  "repeated_refs": {
+    "plan": 0,
+    "plan_errors": [],
+    "build": 0,
+    "errors": [],
+    "validation": 0,
+    "problems": [],
+    "warnings": [
+      "coverage.overlap",
+      "coverage.overlap"
+    ]
+  },
+  "empty_note": {
+    "stamp": 1,
+    "stamped": [],
+    "reread": "read_again",
+    "stamp_errors": [
+      "extraction.empty_unit"
+    ],
+    "plan": 1,
+    "build": 1,
+    "errors": [
+      "extraction.unstamped",
+      "extraction.empty_unit"
+    ],
+    "validation": 1,
+    "problems": [
+      "extraction.unstamped",
+      "extraction.empty_unit",
+      "book.page_missing",
+      "book.page_missing",
+      "book.page_missing",
+      "book.page_missing",
+      "book.index_missing",
+      "book.unverified"
+    ],
+    "warnings": []
+  },
+  "blank_svg": {
+    "build": 1,
+    "errors": [
+      "supplement.figure_empty"
+    ],
+    "validation": 1,
+    "problems": [
+      "book.stale_page"
+    ],
+    "warnings": []
+  },
+  "horizontal_line": {
+    "build": 0,
+    "errors": [],
+    "validation": 0,
+    "problems": [],
+    "warnings": [],
+    "bbox": [
+      25,
+      0
+    ]
+  },
+  "two_tabs": {
+    "tab1": [
+      "#sec-2-1"
+    ],
+    "tab2": [
+      "#sec-2-1",
+      "#sec-4-1"
+    ],
+    "saved": [
+      "#sec-2-1",
+      "#sec-4-1"
+    ],
+    "missing": [],
+    "reset": [],
+    "after_reset": [
+      "#sec-4-1"
+    ]
+  }
+}

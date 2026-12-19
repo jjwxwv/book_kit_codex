@@ -1,0 +1,212 @@
+{
+  "zip_sha256": "6e2ec2ff3bae4f3108c2fd59fe9f9d5c909c10b180844aac90bd2eaf233b9c2d",
+  "context": {
+    "read_ranges": [
+      "l.1-2"
+    ],
+    "keep": [
+      {
+        "unit": 2,
+        "at": "l.3"
+      },
+      {
+        "unit": 3,
+        "at": "l.4"
+      },
+      {
+        "unit": 4,
+        "at": "l.6"
+      }
+    ],
+    "new_header": "| จุด | ระยะทาง (เซนติเมตร) |",
+    "stamp_exit": 0,
+    "issues": [],
+    "remaining": 0,
+    "retained": true
+  },
+  "moves": {
+    "reviewed": [
+      {
+        "from": "sources/ch4/4 normal.md",
+        "to": "sources/ch4/4 normal revised.md",
+        "kind": "rename",
+        "origin": "both"
+      }
+    ],
+    "exit": 0,
+    "issues": [],
+    "removed": 1,
+    "unreviewed_note_preserved": false,
+    "source_preserved": true
+  },
+  "office": {
+    "failed": [],
+    "unread": null,
+    ".docx": "# DOCX extraction: 1 teacher.docx\n\nAverage = 40040\n\nTotal = 90 45",
+    ".pptx": "# PPTX extraction: 2 score.pptx\n\n## Slide 1\n- [chart]\n  <!-- chart-source 34eeb918e87eee882a3827aa -->\n  - [axis] valAx, axId=-2113994440, axPos=l, title=Pass rate (%), format=0%\n  - [number formats, raw values below] scores: y=0%\n  - scores: A=0.52, B=0.89"
+  },
+  "readers": [
+    {
+      "title": "C++",
+      "slug": "c",
+      "read": 6,
+      "resume": true,
+      "actual_title": "C++"
+    },
+    {
+      "title": "C#",
+      "slug": "c",
+      "read": 6,
+      "resume": true,
+      "actual_title": "C#"
+    }
+  ],
+  "tabs": [
+    {
+      "wait_for_layout": false,
+      "first": [
+        "#sec-2-1"
+      ],
+      "second": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "saved": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "lost": [],
+      "both": true
+    },
+    {
+      "wait_for_layout": false,
+      "first": [
+        "#sec-2-1"
+      ],
+      "second": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "saved": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "lost": [],
+      "both": true
+    },
+    {
+      "wait_for_layout": false,
+      "first": [
+        "#sec-2-1"
+      ],
+      "second": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "saved": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "lost": [],
+      "both": true
+    },
+    {
+      "wait_for_layout": false,
+      "first": [
+        "#sec-2-1"
+      ],
+      "second": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "saved": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "lost": [],
+      "both": true
+    },
+    {
+      "wait_for_layout": true,
+      "first": [
+        "#sec-2-1"
+      ],
+      "second": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "saved": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "lost": [],
+      "both": true
+    },
+    {
+      "wait_for_layout": true,
+      "first": [
+        "#sec-2-1"
+      ],
+      "second": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "saved": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "lost": [],
+      "both": true
+    },
+    {
+      "wait_for_layout": true,
+      "first": [
+        "#sec-2-1"
+      ],
+      "second": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "saved": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "lost": [],
+      "both": true
+    },
+    {
+      "wait_for_layout": true,
+      "first": [
+        "#sec-2-1"
+      ],
+      "second": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "saved": [
+        "#sec-2-1",
+        "#sec-4-1"
+      ],
+      "lost": [],
+      "both": true
+    }
+  ],
+  "volume": {
+    "file_count": 100,
+    "failures": [],
+    "status_tokens": 311,
+    "conversion_tokens": 6919,
+    "first_25_tokens": 2451,
+    "first_read": 25,
+    "cached_count": 100,
+    "repeat_tokens": 34
+  },
+  "upgrade": {
+    "refresh": [
+      "sources/1 grades.docx"
+    ],
+    "prior": 6,
+    "reason": "office_recovered",
+    "has_merge": true
+  }
+}

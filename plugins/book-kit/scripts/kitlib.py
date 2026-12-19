@@ -6,6 +6,7 @@ configuration, the list of source files, how an extraction file is parsed, how a
 and turned into the coverage ledger, the per-level draft store and the input fingerprints that
 tell a fresh draft from a stale one. Imported by the other scripts; not run directly.
 """
+from html.parser import HTMLParser
 import hashlib
 import json
 import os
@@ -15,16 +16,21 @@ import sys
 import unicodedata
 import zlib
 
-KIT_VERSION = "1.2.0"
+KIT_VERSION = "1.7.0"
 TEMPLATE_CONTRACT = "11"
 # Version of the .pptx/.docx pre-extractor. 2 = equations, SmartArt text, shapes wrapped in
 # mc:AlternateContent, text boxes, chart data and line breaks are kept (v11.0 dropped them).
 # 3 = endnotes, numbered lists as "1." items, lines longer than LONG_LINE wrapped; text sources
 # with such lines get a wrapped copy too.
-OFFICE_EXTRACTOR = 3
+# 4 = preserve negative numbers in tables/notes and direct script formatting.
+# 5 = preserve all chart series, indices and blanks.
+# 6 = bubble size and inherited Word superscripts/subscripts.
+# 7 = chart units and merged Word tables.
+OFFICE_EXTRACTOR = 7
 # what each extractor version reads that the one before it dropped (header fields of the cache)
 RECOVERED_SINCE = {2: ("equations", "smartart", "wrapped", "textboxes", "charts", "footnotes"),
-                   3: ("endnotes", "longlines")}
+                   3: ("endnotes", "longlines"), 4: ("signed", "scripts"), 5: ("charts",),
+                   6: ("bubblecharts", "stylescripts"), 7: ("chartlabels", "mergedcells")}
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_TEMPLATES = os.path.join(PLUGIN_ROOT, "templates")
@@ -257,7 +263,20 @@ def load_config(root):
         return {}, f"book.config.json not readable ({e})"
     if not isinstance(raw, dict):
         return {}, "book.config.json must contain a JSON object"
+    for section in ("book", "content", "ui", "audit", "pipeline"):
+        if section in raw and not isinstance(raw[section], dict):
+            return {}, f"book.config.json section {section} must be a JSON object"
+    ui = raw.get("ui", {})
+    if "features" in ui and not isinstance(ui["features"], dict):
+        return {}, "book.config.json section ui.features must be a JSON object"
     return raw, None
+
+
+def config_problem(error):
+    code = "config.missing" if error == "book.config.json not found" else "config.unreadable"
+    if error.startswith("book.config.json section "):
+        code = "config.section"
+    return {"code": code, "detail": error}
 
 
 def _obj(d, key):
@@ -558,6 +577,8 @@ def source_size(root, source_rel, sha, parsed=None):
 
 def read_id(rel, sha):
     """Short version tag passed from the scan to the reader before opening a source."""
+    if os.path.splitext(rel)[1].lower() in OFFICE_EXT:
+        rel += f"@office-{OFFICE_EXTRACTOR}"
     return hashlib.sha256((rel + "\0" + sha).encode("utf-8")).hexdigest()[:20] if sha else None
 
 
@@ -578,7 +599,7 @@ def _check_length(root, epath, e, problems, warnings):
         located = set()
         for u in e["units"].values():
             nums = u[kind]
-            if not nums or u["slides" if kind == "pages" else "pages"]:
+            if not nums or u["line_locator"] or u["slides" if kind == "pages" else "pages"]:
                 problems.append({"code": "extraction.locator_missing",
                                  "detail": f"{epath} U{u['n']}: use [{what[0]}.N] for this {what} source"})
             if nums and (min(nums) < 1 or max(nums) > size):
@@ -600,18 +621,27 @@ def _check_length(root, epath, e, problems, warnings):
         return
     target = read_target(root, e["source"], e["sha256"])
     last, filled, longest, nbytes = text_shape(target)
-    if not last:
+    if last is None:
+        problems.append({"code": "extraction.length_unverified", "detail": f"{epath}: missing readable text or Office cache"})
         return
+    with open(target, "rb") as stream:
+        count = sum(1 for _ in stream)
     shown = os.path.relpath(target, root).replace(os.sep, "/")
     located = set()
     for u in e["units"].values():
-        located |= u["line_locator"]
+        nums = u["line_locator"]
+        if u["locator"] or not nums:
+            problems.append({"code": "extraction.locator_missing" if u["locator"] else "extraction.length_unverified",
+                             "detail": f"{epath} U{u['n']}: a text unit needs a line locator [l.a-b] for {shown}"})
+        elif min(nums) < 1 or max(nums) > count:
+            problems.append({"code": "extraction.locator_range",
+                             "detail": f"{epath} U{u['n']}: line numbers must be within 1–{count} of {shown}"})
+        else:
+            located.update(nums)
     if os.path.abspath(target) != os.path.abspath(os.path.join(root, e["source"])):
         with open(target, encoding="utf-8", errors="replace") as stream:
             filled -= kit_header_lines([stream.readline() for _ in range(8)])
     if not located:
-        problems.append({"code": "extraction.length_unverified",
-                         "detail": f"{epath}: add line locators [l.a-b] for all content of {shown}"})
         return
     top = max(located)
     missing = filled - located
@@ -625,12 +655,30 @@ def _check_length(root, epath, e, problems, warnings):
                          "detail": f"{epath}: unaccounted lines {spans} of {shown}. Read them and classify each."})
 
 
+def unit_empty(unit):
+    if unit["priority"] == "administrative":
+        return False
+    for line in unit["text"].splitlines()[1:]:
+        field = re.match(r"^\s*-\s*(?:teaches|visual)\s*:\s*(.+)", line, re.I)
+        if field and field[1].strip().lower() not in ("", "none", "n/a", "null", "ไม่มี", "-", "…", "..."):
+            return False
+    return True
+
+
+def empty_unit_errors(epath, extraction):
+    return [{"code": "extraction.empty_unit",
+             "detail": f"{epath} U{unit['n']}: read this location again and record what it teaches."}
+            for unit in extraction["units"].values() if unit_empty(unit)]
+
+
 def truncated_after(root, e):
     """Where the units of a stamped extraction stop when its source goes on after that —
     "p.20", "s.7" or "l.240", "read_again" for internal gaps, else None. The same evidence as extraction.truncated, for the scan:
     such a source is handed to its analyst again instead of being planned and written from."""
     if not e.get("sha256") or e.get("incomplete") or e.get("error") or not e.get("count"):
         return None
+    if any(unit_empty(u) for u in e["units"].values()):
+        return "read_again"
     problems = []
     try:
         _check_length(root, e.get("rel") or "", e, problems, [])
@@ -706,6 +754,13 @@ def check_extractions(root, sources, ext_idx, unsupported=()):
                              "detail": f"{epath}: source not (fully) extracted — coverage unknown; "
                                        "auditor must raise a finding"})
             continue
+        if os.path.splitext(e["source"])[1].lower() in OFFICE_EXT and e["sha256"] == sha_of(e["source"]):
+            info = office_cache_info(root, e["sha256"]) or {}
+            if info and info.get("extractor", 1) < OFFICE_EXTRACTOR:
+                problems.append({"code": "office.refresh", "detail": f"{epath}: refresh Office conversion before stamping."})
+            elif office_recovered(info, e["extractor"] or 1):
+                problems.append({"code": "office.recovered", "detail": f"{epath}: re-read the recovered Office content."})
+        problems.extend(empty_unit_errors(epath, e))
         if not e["numbering_ok"]:
             nums = sorted(e["units"])
             missing = sorted(set(range(1, (nums[-1] if nums else 0) + 1)) - set(nums))
@@ -918,7 +973,10 @@ def derive_coverage(plan, ext_idx, stale=(), legacy=None):
     def assign(epath, n, entry, where):
         key = f"ext:{epath}#U{n}"
         if key in ledger:
-            if owner[key] != where:
+            if owner[key] == where:
+                warnings.append({"code": "coverage.overlap",
+                                 "detail": f"{key} repeated in {where}. Remove the overlapping reference."})
+            else:
                 problems.append({"code": "coverage.duplicate",
                                  "detail": f"{key} is assigned twice ({owner[key]} and {where}) — "
                                            "every unit resolves to exactly one state"})
@@ -955,6 +1013,9 @@ def derive_coverage(plan, ext_idx, stale=(), legacy=None):
                 epath, nums = units_of(ref, where)
                 for n in nums:
                     assign(epath, n, {"state": "represented", "section": s["id"]}, where)
+            if s["merged"] and not s["covers"]:
+                problems.append({"code": "coverage.merge_target",
+                                 "detail": f"{where}: a merged duplicate needs a primary unit in covers."})
             for ref in s["merged"]:
                 epath, nums = units_of(ref, where)
                 for n in nums:
@@ -1037,6 +1098,51 @@ def draft_path(root, chapter_id, level):
     return os.path.join(drafts_dir(root, level), f"ch-{chapter_id}.html")
 
 
+class SectionContent(HTMLParser):
+    """Compare lesson text and mathematical/diagram structure, ignoring typography."""
+    def __init__(self, cid):
+        super().__init__(convert_charrefs=True)
+        self.cid = cid
+        self.parts = {cid: []}
+        self.recap = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        classes = (a.get("class") or "").split()
+        if tag == "div" and "callout" in classes and {"summary", "recall"}.intersection(classes):
+            self.recap = True
+        if self.recap:
+            return
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            match = re.fullmatch(r"sec-(\d+(?:-\d+)*)", a.get("id") or "")
+            if match:
+                self.cid = match[1].replace("-", ".")
+                self.parts[self.cid] = []
+        if tag in ("sub", "sup", "math", "msub", "msup", "mfrac", "msqrt"):
+            self.parts[self.cid].append("<" + tag + ">")
+        if tag in ("svg", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "use", "image", "img", "g"):
+            geometry = ("d", "points", "x", "y", "x1", "x2", "y1", "y2", "width", "height",
+                        "r", "rx", "ry", "cx", "cy", "transform", "href", "xlink:href", "src", "viewbox")
+            self.parts[self.cid].append(repr((tag, [(k, a[k]) for k in geometry if k in a])))
+
+    def handle_endtag(self, tag):
+        if not self.recap and tag in ("sub", "sup", "math", "msub", "msup", "mfrac", "msqrt"):
+            self.parts[self.cid].append("</" + tag + ">")
+
+    def handle_data(self, data):
+        if not self.recap:
+            self.parts[self.cid].append(data)
+
+
+def draft_sections(data, cid):
+    parser = SectionContent(cid)
+    parser.feed(data.decode("utf-8", "replace"))
+    parser.close()
+    if len(parser.parts) > 1:
+        del parser.parts[cid]  # the chapter lead is not a section
+    return {sid: _digest(" ".join("".join(parts).split())) for sid, parts in parser.parts.items()}
+
+
 def draft_info(path):
     """Level stamp + content hash of a draft. Unstamped (pre-v11) drafts count as level 2."""
     info = {"exists": False, "stamped": False, "level": None, "chapter": None, "rev": None, "sha": None}
@@ -1053,6 +1159,7 @@ def draft_info(path):
                     rev=int(m.group(3)) if m.group(3) else None)
     else:
         info["level"] = LEGACY_DRAFT_LEVEL
+    info["bodies"] = draft_sections(data, info["chapter"])
     return info
 
 
@@ -1137,8 +1244,8 @@ def retire_drafts(root, plan):
 
 def load_briefed(root, level):
     """{chapter id: {"before", "sections", "order"}} written by sync_state.py --plan: the inputs each
-    writer was handed, and the SHA-256 the draft had at that moment (None: no draft yet). A draft
-    that has changed since its briefing was written from exactly these inputs."""
+    writer was handed, the SHA-256 the draft had at that moment (None: no draft yet), and
+    the content fingerprints of sections requiring edits."""
     try:
         with open(ledger_path(root, level), "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -1351,7 +1458,7 @@ def inputs_diff(recorded, chapter, ext_idx, lang=None):
     return compare_inputs(upgrade_inputs(recorded, chapter, ext_idx), chapter_inputs(chapter, ext_idx), lang)
 
 
-def draft_provenance(entry, brief, sha):
+def draft_provenance(entry, brief, info):
     """(recorded inputs or None, whether the briefing was used) for a draft with this SHA-256.
 
     What a draft was written from is known in three ways: the ledger entry, while the draft is
@@ -1359,11 +1466,24 @@ def draft_provenance(entry, brief, sha):
     sync_state.py --plan handed its writer those inputs; and — for a draft edited without a
     briefing (an audit fix, a repair) — the old entry, because a targeted edit does not bring the
     rest of the chapter up to date. None: nothing is recorded (a draft from before the ledger)."""
+    sha = info["sha"]
     if entry is not None and not (isinstance(entry.get("sections"), dict) and entry["sections"]):
         entry = None                                   # unreadable entry: as if there were none
     if entry and entry.get("draft_sha") == sha:
         return entry, False
     if brief and brief.get("before") != sha:
+        if brief.get("before") and (brief.get("body_version") != 2 or "baseline" not in brief or rewrite_pending(brief, info)):
+            return entry, False
+        # An edit in a sibling section must never clear a pending change.
+        if brief.get("full") and any(info["bodies"].get(sid) == prior
+                                     for sid, prior in brief.get("baseline", {}).items()):
+            return entry, False
+        if entry and brief.get("baseline"):
+            sections = dict(brief["sections"])
+            for sid, prior in brief["baseline"].items():
+                if sid in sections and sid in entry["sections"] and info["bodies"].get(sid) == prior:
+                    sections[sid] = entry["sections"][sid]
+            return dict(brief, sections=sections), True
         return brief, True
     return entry, False
 
@@ -1376,7 +1496,7 @@ def _entry(recorded, sha, chapter, ext_idx, wcfg):
     recorded = upgrade_inputs(recorded, chapter, ext_idx)
     secs = recorded.get("sections") if isinstance(recorded.get("sections"), dict) else {}
     order = recorded.get("order") if isinstance(recorded.get("order"), list) else list(secs)
-    return {"draft_sha": sha, "sections": dict(secs), "order": list(order), "fp": FP_VERSION,
+    return {"reviewed": recorded.get("reviewed", {}), "draft_sha": sha, "sections": dict(secs), "order": list(order), "fp": FP_VERSION,
             "lang": recorded.get("lang") if isinstance(recorded.get("lang"), str) and recorded.get("lang") else wcfg["lang"],
             "style": recorded.get("style") if isinstance(recorded.get("style"), str) and recorded.get("style") else wcfg["style"]}
 
@@ -1400,12 +1520,15 @@ def settle_ledger(root, plan, ext_idx, level, *, persist=True):
         info = draft_info(draft_path(root, cid, level))
         if not info["exists"] or info["level"] != level:
             continue
-        recorded, used = draft_provenance(ledger.get(cid), briefed.get(cid), info["sha"])
+        recorded, used = draft_provenance(ledger.get(cid), briefed.get(cid), info)
         if recorded is None and had_ledger:
             stale[cid] = {"unrecorded": True}          # no entry is made: the draft is not this chapter's
             continue
         if used:
             briefed.pop(cid, None)
+        elif cid in briefed and briefed[cid].get("full") and briefed[cid].get("before"):
+            # A full rewrite may be resumed across multiple plan calls.
+            briefed[cid]["before"] = info["sha"]
         new[cid] = _entry(recorded, info["sha"], ch, ext_idx, wcfg)
         diff = compare_inputs(new[cid], chapter_inputs(ch, ext_idx), wcfg["lang"])
         if diff:
@@ -1419,11 +1542,13 @@ def settle_ledger(root, plan, ext_idx, level, *, persist=True):
 REWRITE_REASON = "--rewrite: write the whole chapter again from the same plan and extractions"
 
 
-def rewrite_pending(brief, sha):
+def rewrite_pending(brief, info):
     """True while a chapter that the user asked to have written again (build-book --rewrite) still
     is the file it was when that was asked. The request is part of the briefing, so it survives an
     interrupted run and a writer that never wrote — like every other reason to write."""
-    return bool(isinstance(brief, dict) and brief.get("rewrite") and sha and brief.get("before") == sha)
+    return bool(isinstance(brief, dict) and brief.get("rewrite") and info["sha"] and
+                (brief.get("before") == info["sha"] or brief.get("body_version") != 2 or "baseline" not in brief
+                 or any(info["bodies"].get(sid) == old for sid, old in brief["baseline"].items())))
 
 
 def write_plan(root, plan, ext_idx, level):
@@ -1447,10 +1572,10 @@ def write_plan(root, plan, ext_idx, level):
         if not info["exists"] or info["level"] != level:
             out[cid] = {"mode": "full"}
             continue
-        if rewrite_pending(briefed.get(cid), info["sha"]):
+        if rewrite_pending(briefed.get(cid), info):
             out[cid] = {"mode": "full", "reason": REWRITE_REASON, "rewrite": True}
             continue
-        recorded, _ = draft_provenance(ledger.get(cid), briefed.get(cid), info["sha"])
+        recorded, _ = draft_provenance(ledger.get(cid), briefed.get(cid), info)
         if recorded is None and had_ledger:
             out[cid] = {"mode": "full", "reason": UNRECORDED_REASON}
             continue
@@ -1491,8 +1616,16 @@ def brief_writers(root, plan, ext_idx, level, write):
         mode = write.get(cid, {}).get("mode")
         if mode in ("full", "delta"):
             info = draft_info(draft_path(root, cid, level))
+            previous = briefed.get(cid, {})
             briefed[cid] = dict(chapter_inputs(ch, ext_idx), before=info["sha"] if info["exists"] else None,
                                 fp=FP_VERSION, lang=wcfg["lang"], style=wcfg["style"])
+            bodies = info.get("bodies", {})
+            briefed[cid]["body_version"] = 2
+            briefed[cid]["full"] = mode == "full"
+            targets = bodies if mode == "full" else write[cid].get("changed", [])
+            briefed[cid]["baseline"] = {sid: bodies[sid] for sid in targets if sid in bodies}
+            if mode == "full" and previous.get("body_version") == 2 and previous.get("full") and previous.get("lang") == wcfg["lang"]:
+                briefed[cid]["baseline"] = previous["baseline"]
             if write[cid].get("rewrite") and info["exists"]:
                 briefed[cid]["rewrite"] = True
         elif mode == "none":
@@ -1524,7 +1657,143 @@ def audit_numbers(root):
 OPEN_AUDIT = ("pending_approval", "approved")
 
 
+def write_json(path, data):
+    text = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            if f.read() == text:
+                return False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return True
+
+
+def chapter_slices(plan_raw, plan, cfg, info, by_section, ext_idx, write):
+    level = cfg["content"]["level"]
+    raw_by_id = {str(ch.get("id", "")).strip(): ch for ch in plan_raw.get("chapters", []) if isinstance(ch, dict)}
+    for ch in plan["chapters"]:
+        cid = ch["id"]
+        if cid not in info["pages"]:
+            continue
+        units, paths = {}, []
+        for s in ch["sections"]:
+            rows = []
+            for epath, n, state in by_section.get(s["id"], []):
+                u = ext_idx[epath]["units"][n]
+                row = {"ref": f"ext:{epath}#U{n}", "state": state}
+                if u["priority"]:
+                    row["priority"] = u["priority"]
+                if u["keys"]:
+                    row["keys"] = u["keys"]
+                if "procedure" in u["flags"]:
+                    row["procedure"] = True
+                rows.append(row)
+                p = ".book-state/extractions/" + epath
+                if p not in paths:
+                    paths.append(p)
+            units[s["id"]] = rows
+        name = f"ch-{cid}.json"
+        yield name, {
+            "kit": KIT_VERSION, "level": level, "language": cfg["book"]["language"],
+            "book_title": cfg["book"]["title"], "chapter": raw_by_id.get(cid, {}),
+            "units": units, "extractions": paths,
+            "draft": f".book-state/drafts/L{level}/ch-{cid}.html",
+            "write": write.get(cid, {"mode": "full"})}
+
+
+def review_slices(root, raw, plan, cfg, ext_idx):
+    """Canonical post-build briefs. An auditor has no pending writer work."""
+    _, _, info = check_plan(plan)
+    legacy = None
+    if not plan["has_omitted"]:
+        try:
+            with open(os.path.join(root, ".book-state", "plan", "coverage.json"), encoding="utf-8") as f:
+                legacy = json.load(f)
+        except (OSError, ValueError):
+            pass
+    _, _, _, by_section = derive_coverage(plan, ext_idx, legacy=legacy)
+    write = {cid: {"mode": "none"} for cid in info["pages"]}
+    return chapter_slices(raw, plan, cfg, info, by_section, ext_idx, write)
+
+
+def review_slice_errors(root):
+    raw, error = load_plan(root)
+    if error:
+        return [{"code": "audit.brief", "detail": error}]
+    plan, shape = normalize_plan(raw)
+    if shape:
+        return [{"code": "audit.brief", "detail": "Repair the plan before review."}]
+    cfg, _ = effective_config(load_config(root)[0])
+    issues = []
+    for name, expected in review_slices(root, raw, plan, cfg, extraction_index(root)):
+        try:
+            with open(os.path.join(root, ".book-state", "plan", "slices", name), encoding="utf-8") as f:
+                actual = json.load(f)
+        except (OSError, ValueError):
+            actual = None
+        if actual != expected or type(actual.get("level")) is not int:
+            issues.append({"code": "audit.brief", "detail": f"{name}: missing or stale chapter brief. Run --plan and rebuild before review."})
+    return issues
+
+
+def publication_path(root):
+    return os.path.join(root, ".book-state", "published.json")
+
+
+def render_config(cfg):
+    """Settings that affect the rendered edition, independent of audit budgets."""
+    return {"book": cfg["book"], "ui": cfg["ui"], "recall": cfg["content"]["recall_questions"]}
+
+
+def publication_errors(root, level):
+    """Check generated bytes, not just the metadata embedded in HTML."""
+    try:
+        with open(publication_path(root), encoding="utf-8") as stream:
+            record = json.load(stream)
+        files = record["files"]
+        if not isinstance(files, dict) or "index.html" not in files or "assets/book-data.js" not in files:
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError):
+        return [{"code": "book.unverified", "detail": "No publication record. Rebuild once with the current kit."}]
+    issues = []
+    if record.get("level") != level:
+        issues.append({"code": "book.edition", "detail": "Published edition is for a different level."})
+    cfg = effective_config(load_config(root)[0])[0]
+    if "render_config" not in record:
+        issues.append({"code": "book.unverified", "detail": "Old publication record. Rebuild before review."})
+    elif record["render_config"] != render_config(cfg):
+        issues.append({"code": "book.config_changed", "detail": "Display settings changed. Rebuild before review."})
+    for name, expected in files.items():
+        if not name or any(piece in ("", ".", "..") for piece in name.split("/")) or "\\" in name or ":" in name:
+            issues.append({"code": "book.unverified", "detail": "Invalid publication record. Rebuild the book."})
+            break
+        try:
+            actual = file_sha256(os.path.join(root, "book", *name.split("/")))
+        except OSError:
+            actual = None
+        if actual != expected:
+            issues.append({"code": "book.modified", "detail": f"book/{name} changed or disappeared. Rebuild from drafts."})
+    return issues
+
+
 def audit_snapshot(root, level, source_hashes=None):
+    if load_config(root)[1] or publication_errors(root, level) or review_slice_errors(root):
+        return None
+    inputs = input_snapshot(root, level, source_hashes)
+    if not inputs:
+        return None
+    try:
+        digest = file_sha256(publication_path(root))
+    except OSError:
+        return None
+    # Chapter-only review records from older kits cannot attest to section-level edits.
+    return hashlib.sha256(("sections-v1:" + inputs + digest).encode()).hexdigest()
+
+
+def input_snapshot(root, level, source_hashes=None):
     """Bind the review to all book inputs. Never hash volatile receipts or output files."""
     files = {"plan": plan_path(root), "config": os.path.join(root, "book.config.json")}
     if source_hashes is None:
@@ -1567,6 +1836,100 @@ def spot_budgets(plan, total):
     chapters.sort(key=lambda ch: -sum(sec["priority"] == "critical" for sec in ch["sections"]))
     share, extra = divmod(total, max(1, len(chapters)))
     return {ch["id"]: share + int(i < extra) for i, ch in enumerate(chapters)}
+
+
+class ReviewSections(HTMLParser):
+    """Partition exact draft markup at section anchors and separate end-of-chapter boxes."""
+
+    def __init__(self, text, cid):
+        super().__init__()
+        self.lines = [0] + [m.end() for m in re.finditer("\n", text)]
+        self.starts = [(0, cid)]
+        self.feed(text)
+        self.close()
+        self.hashes = {}
+        for i, (start, key) in enumerate(self.starts):
+            end = self.starts[i + 1][0] if i + 1 < len(self.starts) else len(text)
+            # Duplicate anchors cannot certify an edit, even if the same ID is authorized.
+            if key in self.hashes:
+                raise ValueError("Duplicate review boundary")
+            self.hashes[key] = _digest(text[start:end], 32)
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        classes = (a.get("class") or "").split()
+        anchor = re.fullmatch(r"sec-(\d+(?:-\d+)*)", a.get("id") or "")
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and anchor:
+            key = anchor[1].replace("-", ".")
+        elif tag == "div" and "callout" in classes and {"summary", "recall"}.intersection(classes):
+            key = f"recap-{len(self.starts)}"
+        else:
+            return
+        line, column = self.getpos()
+        self.starts.append((self.lines[line - 1] + column, key))
+
+
+def review_versions(root, level, ext):
+    """Evidence by chapter, so rechecking one fix cannot refresh unrelated work."""
+    raw, _ = load_plan(root)
+    plan, _ = normalize_plan(raw)
+    cfg = effective_config(load_config(root)[0])[0]
+    versions = {}
+    for ch in plan["chapters"]:
+        cid = ch["id"]
+        # Bind each chapter to the source revisions behind its units as well as the prose.
+        refs = {expand_ref(ref)[0] for section in ch["sections"]
+                for ref in section["covers"] + section["merged"]}
+        revisions = {key: ext[key]["sha256"] for key in refs}
+        payload = [ch, revisions, chapter_inputs(ch, ext)]
+        with open(draft_path(root, cid, level), encoding="utf-8") as draft:
+            text = DRAFT_STAMP_RE.sub("", draft.read(), count=1)
+        sections = ReviewSections(text, cid)
+        versions["ch-" + cid] = {"inputs": _digest(json.dumps(payload, sort_keys=True), 32),
+                                 "order": list(sections.hashes), "sections": sections.hashes}
+    with open(publication_path(root), encoding="utf-8") as f:
+        assets = {k: v for k, v in json.load(f)["files"].items() if k.startswith("assets/")}
+    versions["cross"] = _digest(json.dumps([raw, cfg, assets], sort_keys=True), 32)
+    return versions
+
+
+def changes_covered(before, after, findings):
+    """Only exact, anchored draft edits can be signed off by a focused recheck."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    if before.get("inputs") != after["inputs"] or before.get("order") != after["order"]:
+        return False
+    allowed = set()
+    for finding in findings:
+        match = re.search(r"#sec-(\d+(?:-\d+)*)(?![\w-])", finding["location"])
+        if match:
+            allowed.add(match[1].replace("-", "."))
+    old = before.get("sections", {})
+    changed = {sid for sid, digest in after["sections"].items() if old.get(sid) != digest}
+    return bool(changed) and changed <= allowed
+
+
+def valid_finding(item):
+    return isinstance(item, dict) and all(isinstance(item.get(k), str) and item[k].strip()
+                                          for k in ("location", "description", "suggested_fix"))
+
+
+def review_blockers(report):
+    """Only substantive findings from a completed review can be approved."""
+    pending = set(report.get("needs_review", []))
+    for item in report.get("findings", []):
+        if finding_open(item) and (item.get("by") == "script" or item.get("stale_evidence") or not valid_finding(item)):
+            pending.add(finding_part(item))
+    if not pending and report.get("scope_verified") is not True:
+        pending.add("full")
+    return sorted(pending)
+
+
+def batch_limit_reached(report, cfg):
+    """A resumed batch already has its place. Only new batches consume the limit."""
+    return (report.get("status") == "pending_approval"
+            and isinstance(report.get("batches"), int)
+            and report["batches"] >= cfg["audit"]["max_fix_batches"])
 
 
 def approval_code(report):
@@ -1628,6 +1991,13 @@ def audit_overview(root, level):
         if rep:
             findings = [f for f in rep.get("findings") or [] if finding_open(f)]
             out["level"], out["open"] = rep.get("level"), len(findings)
+            out["mode"] = rep.get("mode")
+            out["scope"] = rep.get("scope")
+            out["parts"] = rep.get("parts")
+            out["scope_verified"] = rep.get("scope_verified") is True and isinstance(rep.get("parts"), list)
+            blockers = review_blockers(rep)
+            if blockers:
+                out["needs_review"] = blockers
             if rep.get("status") in OPEN_AUDIT and findings:
                 parts = {}
                 for f in findings:
@@ -1785,12 +2155,17 @@ def _slug(text):
     return re.sub(r"-{2,}", "-", out).strip("-")
 
 
+def extraction_key(path):
+    """Reserve names portably even when a project moves to a case-insensitive volume."""
+    return unicodedata.normalize("NFC", path.replace("\\", "/")).casefold()
+
+
 def extraction_path_for(rel, taken=()):
     """Where the extraction of a source belongs — decided here, not by an agent, so a source that
     is extracted again lands on the path the plan already references:
     sources/ch2/2.1 deck.pptx -> ch2/2.1-deck.pptx.md   (Markdown/text sources drop the extension).
 
-    taken: extraction paths that already belong to another source. Two sources must never share a
+    taken: extraction_key values that already belong to another source. Two sources must never share a
     path (the second analyst would overwrite the first), so a clash is resolved here: first by
     keeping the extension (2.1-notes.txt.md), then by the sub-folders (lecture-slides.pdf.md),
     then by a counter."""
@@ -1807,10 +2182,10 @@ def extraction_path_for(rel, taken=()):
     candidates = [base] + ([f"{sub}-{base}"] if sub else []) + [full] + ([f"{sub}-{full}"] if sub else [])
     for cand in candidates:
         path = f"{folder}/{cand}.md"
-        if path not in taken:
+        if extraction_key(path) not in taken:
             return path
     i = 2
-    while f"{folder}/{full}-{i}.md" in taken:
+    while extraction_key(f"{folder}/{full}-{i}.md") in taken:
         i += 1
     return f"{folder}/{full}-{i}.md"
 
@@ -2029,8 +2404,8 @@ def reextraction_report(old_entry, e):
 
 def office_recovered(info, since=1):
     """How much content the current office extractor reads that extractor version `since` dropped."""
-    return sum(info.get(k, 0) for version, keys in RECOVERED_SINCE.items() if version > since
-               for k in keys if isinstance(info.get(k, 0), int))
+    fields = {k for version, keys in RECOVERED_SINCE.items() if version > since for k in keys}
+    return sum(info[k] for k in fields if isinstance(info.get(k), int))
 
 
 def extraction_needs(root, sources, shas, ext_idx):
@@ -2056,7 +2431,7 @@ def extraction_needs(root, sources, shas, ext_idx):
     for epath, e in sorted(ext_idx.items()):
         if e["source"] and e["source"] not in shas and epath not in moved:
             out["stale"].append(epath)
-    taken = set(ext_idx)                    # extraction paths in use: no two sources may share one
+    taken = {extraction_key(path) for path in ext_idx}
     unit_store = load_unit_sources(root)
     for rel in sorted(sources):
         ext = os.path.splitext(rel)[1].lower()
@@ -2078,7 +2453,9 @@ def extraction_needs(root, sources, shas, ext_idx):
         elif e["incomplete"]:
             reason = "incomplete"
         elif not e["sha256"]:
-            if e["read_id"] and e["read_id"] == read_id(rel, sha):
+            if not e["error"] and any(unit_empty(u) for u in e["units"].values()):
+                reason = "read_again"
+            elif e["read_id"] and e["read_id"] == read_id(rel, sha):
                 out["unstamped"].append(e["rel"])
                 continue
             reason = "read_again"
@@ -2099,7 +2476,7 @@ def extraction_needs(root, sources, shas, ext_idx):
                 continue
         if reason:
             epath = e["rel"] if e else extraction_path_for(rel, taken)
-            taken.add(epath)
+            taken.add(extraction_key(epath))
             item = {"path": rel, "read_id": read_id(rel, sha), "reason": reason, "chapter": source_chapter(rel),
                     "extraction": ".book-state/extractions/" + epath}
             if ext == ".pdf":
@@ -2122,6 +2499,9 @@ def extraction_needs(root, sources, shas, ext_idx):
                 item["previous_units"] = e["count"]
                 old = unit_store.get(e["rel"])
                 same = unchanged_units(root, rel, sha, old) if old and old.get("sha256") == e["sha256"] else None
+                if ext in OFFICE_EXT and (e["extractor"] or 1) < OFFICE_EXTRACTOR:
+                    # A chart dimension or styled exponent missing from the old text may have disappeared in the new source.
+                    same = None
                 if same:
                     item.update(same)
             out["extract"].append(item)
@@ -2245,6 +2625,13 @@ def check_plan(plan):
         if cid in ids and len(ids) > 1:
             fail("plan.dotless_mix", f"chapter {cid}: dotless section {cid!r} mixed with dotted siblings")
         order[cid] = ids
+        # Sidebar order is depth-first. Never re-enter a closed branch.
+        previous = cid
+        for sid in ids:
+            parent = sid.rpartition(".")[0]
+            if parent and parent != cid and previous != parent and not previous.startswith(parent + "."):
+                fail("plan.subtree", f"section {sid} must be inside the contiguous group under {parent}")
+            previous = sid
         last = {}
         for sid in ids:                                   # siblings should count upwards in plan order
             parent, _, leaf = sid.rpartition(".")

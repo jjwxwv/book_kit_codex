@@ -51,12 +51,12 @@ STRINGS = {
         "chapter": "บทที่ {n}", "start": "เริ่มอ่าน", "agenda": "สารบัญเนื้อหา",
         "sections": "{n} หัวข้อ", "cover_meta": "{c} บท {s} หัวข้อ",
         "palette": "ชุดสี", "font_size": "ขนาดตัวอักษร", "fs_down": "ตัวอักษรเล็กลง",
-        "fs_reset": "ขนาดปกติ", "fs_up": "ตัวอักษรใหญ่ขึ้น", "reset": "ล้างสถานะการอ่าน",
+        "fs_reset": "ขนาดปกติ", "fs_up": "ตัวอักษรใหญ่ขึ้น", "reset": "ล้างสถานะการอ่านระดับนี้",
         "expand": "แสดงหัวข้อย่อย", "collapse": "ซ่อนหัวข้อย่อย",
         "read_label": "อ่านแล้ว {r} จาก {t} หัวข้อ", "read_short": "อ่านแล้ว {r}/{t}",
         "resume": "อ่านต่อ {s}", "copy": "คัดลอก", "copied": "คัดลอกแล้ว",
         "copy_fail": "กด Ctrl+C เพื่อคัดลอก", "theme_auto": "ธีมตามระบบ", "theme_light": "ธีมสว่าง",
-        "theme_dark": "ธีมมืด", "reset_confirm": "ล้างสถานะการอ่านทั้งหมดของหนังสือเล่มนี้ใช่ไหม",
+        "theme_dark": "ธีมมืด", "reset_confirm": "ล้างสถานะการอ่านเฉพาะระดับนี้ใช่ไหม",
         "l_def": "นิยาม", "l_formula": "สูตร", "l_note": "หมายเหตุ", "l_warn": "ข้อควรระวัง",
         "l_example": "ตัวอย่าง", "l_summary": "สรุปประเด็นสำคัญ", "l_recall": "ถามตัวเองก่อนสอบ",
         "l_supp": "เนื้อหาเสริม",
@@ -71,12 +71,12 @@ STRINGS = {
         "chapter": "Chapter {n}", "start": "Start reading", "agenda": "Contents",
         "sections": "{n} topics", "cover_meta": "{c} chapters, {s} topics",
         "palette": "Colours", "font_size": "Text size", "fs_down": "Smaller text",
-        "fs_reset": "Default size", "fs_up": "Larger text", "reset": "Reset reading progress",
+        "fs_reset": "Default size", "fs_up": "Larger text", "reset": "Reset progress for this level",
         "expand": "Show subtopics", "collapse": "Hide subtopics",
         "read_label": "Read {r} of {t} topics", "read_short": "Read {r}/{t}",
         "resume": "Continue: {s}", "copy": "Copy", "copied": "Copied",
         "copy_fail": "Press Ctrl+C to copy", "theme_auto": "Theme: system", "theme_light": "Theme: light",
-        "theme_dark": "Theme: dark", "reset_confirm": "Reset all reading progress for this book?",
+        "theme_dark": "Theme: dark", "reset_confirm": "Reset reading progress for this level only?",
         "l_def": "Definition", "l_formula": "Formula", "l_note": "Note", "l_warn": "Watch out",
         "l_example": "Example", "l_summary": "Key points", "l_recall": "Ask yourself",
         "l_supp": "Added by the kit",
@@ -300,7 +300,7 @@ def write_if_changed(path, data, written, rel):
     written.append(rel)
 
 
-def publish(stage, live, written, removed):
+def publish(stage, live, written, removed, record=None):
     """Replace only generated files. Keep backups until the whole batch succeeds."""
     backup = tempfile.mkdtemp(prefix=".book-backup-", dir=os.path.dirname(live))
     changed = []
@@ -316,6 +316,8 @@ def publish(stage, live, written, removed):
             else:
                 os.replace(os.path.join(stage, rel), target)
             changed.append((target, old))
+        if record:
+            os.replace(*record)
     except OSError:
         try:
             for target, old in reversed(changed):
@@ -341,16 +343,17 @@ def main():
     templates = kitlib.resolve_templates(root, args.templates)
     book_dir = os.path.join(root, "book")
     errors, warnings = [], []
-    migrated = [] if args.check else kitlib.migrate_layout(root)
-
     raw, cfg_error = kitlib.load_config(root)
     if cfg_error:
-        warnings.append({"code": "config.unreadable", "detail": cfg_error + "; using defaults"})
+        print(json.dumps({"root": root, "kit": kitlib.KIT_VERSION, "status": "ERROR",
+                          "errors": [kitlib.config_problem(cfg_error)], "warnings": []}, ensure_ascii=False))
+        return 1
+    migrated = [] if args.check else kitlib.migrate_layout(root)
     cfg, issues = kitlib.effective_config(raw)
     for i in issues:
         (errors if i["fatal"] else warnings).append({"code": i["code"], "detail": i["detail"]})
     level, lang = cfg["content"]["level"], cfg["book"]["language"]
-    initial = kitlib.audit_snapshot(root, level)
+    initial = kitlib.input_snapshot(root, level)
     S = STRINGS.get(lang.split("-")[0].lower(), STRINGS["en"])
 
     # templates (and their contract)
@@ -519,11 +522,13 @@ def main():
             written, removed = [], []
             for rel, text in outputs.items():
                 write_if_changed(os.path.join(book_dir, *rel.split("/")), text, written, rel)
+            generated_files = set(outputs)
             assets_src = os.path.join(templates, "assets")
             for dirpath, _, filenames in os.walk(assets_src):
                 for name in sorted(filenames):
                     src = os.path.join(dirpath, name)
                     rel = "assets/" + os.path.relpath(src, assets_src).replace(os.sep, "/")
+                    generated_files.add(rel)
                     if rel in outputs:
                         continue
                     with open(src, "rb") as f:
@@ -550,10 +555,20 @@ def main():
             warnings.extend(w for w in notes if w not in warnings)
             if kitlib.source_shas(kitlib.walk_sources(root)[0]) != checked_shas:
                 err(errors, "extraction.outdated", "Sources changed during rendering. Rescan before publishing.")
-            elif initial != kitlib.audit_snapshot(root, level, checked_shas):
+            elif initial != kitlib.input_snapshot(root, level, checked_shas):
                 err(errors, "build.changed", "Inputs changed during rendering. Rescan before publishing.")
-            if not errors and not args.check and (written or removed):
-                publish(book_dir, live, written, removed)
+            if not errors and not args.check:
+                receipt = {"level": level, "render_config": kitlib.render_config(cfg),
+                           "files": {name: kitlib.file_sha256(os.path.join(book_dir, name))
+                                                      for name in sorted(generated_files)}}
+                temp_record = os.path.join(os.path.dirname(book_dir), os.path.basename(book_dir) + ".json")
+                try:
+                    with open(temp_record, "w", encoding="utf-8") as stream:
+                        json.dump(receipt, stream, sort_keys=True)
+                    publish(book_dir, live, written, removed, (temp_record, kitlib.publication_path(root)))
+                finally:
+                    if os.path.exists(temp_record):
+                        os.remove(temp_record)
         except OSError as ex:
             err(errors, "build.io", str(ex))
         if errors or args.check:
@@ -563,22 +578,12 @@ def main():
             return int(bool(errors))
 
     kitlib.save_ledger(root, level, ledger, briefed)
-    # A slice tells a writer what to do. Once a chapter's draft is current that instruction is done:
-    # a later repair or audit fix for the chapter must not read "write the whole chapter" from it.
-    slices_dir = os.path.join(root, ".book-state", "plan", "slices")
-    for ch in chapters:
-        spath = os.path.join(slices_dir, f"ch-{ch['id']}.json")
-        if ch["id"] in stale or not os.path.isfile(spath):
-            continue
+    # Rebuild missing or outdated briefs even when the caller built directly from drafts.
+    for name, data in kitlib.review_slices(root, plan, plan_norm, cfg, ext_idx):
         try:
-            with open(spath, "r", encoding="utf-8") as f:
-                sl = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if isinstance(sl, dict) and sl.get("level") == level and sl.get("write") != {"mode": "none"}:
-            sl["write"] = {"mode": "none"}
-            with open(spath, "w", encoding="utf-8") as f:
-                f.write(json.dumps(sl, ensure_ascii=False, indent=1) + "\n")
+            kitlib.write_json(os.path.join(root, ".book-state", "plan", "slices", name), data)
+        except OSError as ex:
+            warnings.append({"code": "audit.brief", "detail": f"{name}: {ex}. Review blocked until restored."})
     summary.update(status="OK", palette=default_palette, palettes=list(palettes), slug=slug,
                    chapters=len(chapters), sections=n_sections,
                    pages=["index.html"] + [ch["page"] for ch in chapters],

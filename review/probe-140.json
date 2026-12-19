@@ -1,0 +1,158 @@
+{
+  "package": {
+    "count": 111,
+    "mismatches": [],
+    "sha256": "47dc005448af41939dad80acdcec217cd1324ea8d92720a5db900d8188e5ff3d"
+  },
+  "chart": {
+    "source_value_9876_in_chart_xml": [
+      true,
+      true
+    ],
+    "value_in_markdown": [
+      false,
+      false
+    ],
+    "converted_slides_equal": [
+      true,
+      true,
+      true
+    ],
+    "last_lines": [
+      "  - Group1: D1=1, D2=2, D3=3, D4=4, D5=5, D6=6, D7=7, D8=8, D9=9, D10=10, D11=11, D12=12, D13=13, D14=14, D15=15, D16=16, D17=17, D18=18, D19=19, D20=20, D21=21, D22=22, D23=23, D24=24, D25=25, D26=26, D27=27, D28=28, D29=29, D30=30, D31=31, D32=32, D33=33, D34=34, D35=35, D36=36, D37=37, D38=38, D39=39, D40=40, … (41 points)",
+      "  - Group12: D1=1, D2=2",
+      "  - Group1: 100, 300"
+    ],
+    "unread_visuals": null,
+    "reason": "changed",
+    "keep": [
+      {
+        "unit": 1,
+        "at": "s.1"
+      },
+      {
+        "unit": 2,
+        "at": "s.2"
+      },
+      {
+        "unit": 3,
+        "at": "s.3"
+      }
+    ],
+    "read_ranges": []
+  },
+  "config": {
+    "config": {
+      "level": 1,
+      "level_name": "review",
+      "language": "th",
+      "recall_questions": false,
+      "palette": "ocean",
+      "max_parallel_agents": 6,
+      "max_source_spot_checks": 10
+    },
+    "validation": "PASS",
+    "warnings": [],
+    "before_rebuild": {
+      "recall": {
+        "visible": true
+      },
+      "hidden": false,
+      "html_palette": "notebook"
+    },
+    "simulated_merge": "clean",
+    "after_rebuild": {
+      "recall": {
+        "visible": false
+      },
+      "hidden": true,
+      "html_palette": "ocean"
+    }
+  },
+  "hierarchy": {
+    "plan_warnings": [],
+    "build": "OK",
+    "validation": "PASS",
+    "warnings": [],
+    "toc": [
+      "2.1",
+      "2.2",
+      "2.2.1",
+      "2.2.2",
+      "2.2.2.1",
+      "2.3"
+    ],
+    "body": [
+      "2.1",
+      "2.2",
+      "2.2.1",
+      "2.3",
+      "2.2.2",
+      "2.2.2.1"
+    ]
+  },
+  "figure": {
+    "rendered": {
+      "visible": true,
+      "geometry": [
+        0,
+        0
+      ]
+    },
+    "svg_content": "only defs with an unused circle",
+    "build": "OK",
+    "validation": "PASS",
+    "warnings": []
+  },
+  "audit": {
+    "incomplete_approved_ids": [
+      "F1",
+      "F2",
+      "F3",
+      "F4"
+    ],
+    "incomplete_scope_verified": false,
+    "incomplete_has_confirmation": true,
+    "blank_finding_scope_verified": true,
+    "stored": [
+      {
+        "id": "F1",
+        "severity": "major",
+        "type": "accuracy",
+        "location": "ch-1",
+        "description": "",
+        "suggested_fix": "",
+        "part": "ch-1",
+        "resolution": "open"
+      }
+    ],
+    "blank_has_confirmation": true
+  },
+  "recheck": {
+    "approved": [
+      "F1"
+    ],
+    "changed_chapters": [
+      1,
+      4
+    ],
+    "stale_before": true,
+    "rechecked": {
+      "fixed": [
+        "F1"
+      ],
+      "still_open": [],
+      "new": []
+    },
+    "status": "applied",
+    "parts": [
+      "ch-1",
+      "ch-2",
+      "ch-3",
+      "ch-4",
+      "cross"
+    ],
+    "scope_verified": true,
+    "stale_after": false
+  }
+}

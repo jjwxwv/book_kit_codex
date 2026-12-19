@@ -1,0 +1,119 @@
+{
+  "ui": {
+    "closed": true,
+    "hidden_focus_count": 0,
+    "first_hidden": [],
+    "opened": true,
+    "escape": true,
+    "pages_checked": 60,
+    "overflow": [],
+    "errors": []
+  },
+  "pdf": {
+    "total": 23,
+    "next": 21,
+    "empty": [
+      "p.12"
+    ],
+    "last": "Unique lesson number 23"
+  },
+  "office": {
+    ".pptx": {
+      "stats": {
+        "slides": 1,
+        "charts": 1,
+        "bubblecharts": 1
+      },
+      "body": "# PPTX extraction: 1 bubbles.pptx\n\n## Slide 1\n- [chart]\n  <!-- chart-source 3ea106d1a853d8200022efcc -->\n  - Study time / scores / students: #1 (x=2, y=65, bubbleSize=8421), #2 (x=5, y=90, bubbleSize=1763)"
+    },
+    ".docx": {
+      "stats": {
+        "scripts": 2,
+        "stylescripts": 1
+      },
+      "body": "# DOCX extraction: 2 powers.docx\n\n10² = 100\n\n10² = 100"
+    },
+    "failed": [],
+    "unread": null
+  },
+  "chapter_case": {
+    "approved_section": "2.1",
+    "other_change": "2.2.2: 160 / 4 = 400",
+    "validation": "PASS",
+    "stale_before": true,
+    "merge_exit": 0,
+    "after": {
+      "status": "applied",
+      "stale": true,
+      "scope_verified": false,
+      "parts": [
+        "ch-1",
+        "ch-3",
+        "ch-4"
+      ],
+      "needs_review": [
+        "ch-2",
+        "cross"
+      ]
+    }
+  },
+  "carry": {
+    "original_stale": true,
+    "reviewed": [
+      "ch-1",
+      "cross"
+    ],
+    "verified": false,
+    "carried": [
+      {
+        "severity": "minor",
+        "type": "clarity",
+        "location": "ch-2.html#sec-2-1",
+        "description": "Clarify heading for average values",
+        "suggested_fix": "Use the word summary in the heading",
+        "part": "ch-2",
+        "carried_from": "A1/F1",
+        "resolution": "open",
+        "id": "F1",
+        "unconfirmed": true,
+        "stale_evidence": true
+      }
+    ],
+    "code_issued": false,
+    "simulated_decision": null
+  },
+  "configuration": {
+    "initial_level": 1,
+    "config_issues": [
+      "book.config.json not readable (Expecting property name enclosed in double quotes: line 1 column 24 (char 23))"
+    ],
+    "plan_problems": [
+      "config.unreadable"
+    ],
+    "build_errors": [
+      "config.unreadable"
+    ],
+    "plan_exit": 1,
+    "build_exit": 1,
+    "validation": "FAIL",
+    "issues": [
+      "config.unreadable"
+    ],
+    "output_changed": false,
+    "actual_level": 1,
+    "review_id": false
+  },
+  "supplement": {
+    "published_empty": false,
+    "empty_supplement": "S-2.2.2.1-a",
+    "build_exit": 1,
+    "build_errors": [
+      "supplement.text_empty"
+    ],
+    "validation": "FAIL",
+    "validate_exit": 1,
+    "issues": [
+      "book.stale_page"
+    ]
+  }
+}

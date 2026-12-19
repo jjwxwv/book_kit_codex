@@ -39,6 +39,7 @@ from datetime import date, datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kitlib  # noqa: E402
+from kitlib import write_json  # noqa: E402
 
 SEVERITIES = ("critical", "major", "minor")
 FINDING_TYPES = ("accuracy", "coverage", "extraction", "level", "clarity", "consistency", "supplement", "ui")
@@ -50,20 +51,6 @@ def read_json(path, default=None):
             return json.load(f)
     except (OSError, ValueError):
         return default
-
-
-def write_json(path, data):
-    text = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            if f.read() == text:
-                return False
-    except OSError:
-        pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-    return True
 
 
 # ----------------------------------------------------------------------------- renumber
@@ -227,7 +214,8 @@ def renumber(root, mapping, out):
         new_briefed = {}
         for cid, b in briefed.items():
             new_briefed[chapter_map.get(cid, m(cid))] = dict(
-                {k: b[k] for k in ("fp", "lang", "style") if k in b},
+                {k: b[k] for k in ("fp", "lang", "style", "rewrite", "full", "body_version") if k in b},
+                baseline={m(k): v for k, v in b.get("baseline", {}).items()},
                 before=sha_map.get(b.get("before"), b.get("before")),
                 sections={m(k): v for k, v in b["sections"].items()},
                 order=[m(x) for x in b.get("order", [])] if isinstance(b.get("order"), list) else [])
@@ -574,6 +562,8 @@ def do_stamp(root, out):
                 out["problems"].append({"code": "extraction.read_again",
                                         "detail": f"{rel}: source version missing or changed since reading. "
                                                   "Rescan and read again before stamping."})
+            if not (e["sha256"] or e["incomplete"] or e["error"]):
+                out["problems"].extend(kitlib.empty_unit_errors(epath, e))
             claims.setdefault(rel, []).append(e)
     if out["problems"]:
         return
@@ -618,6 +608,13 @@ def do_stamp(root, out):
                 out["refreshed"] += 1
     ext_idx = kitlib.extraction_index(root)
     problems, warnings, _, _ = kitlib.check_extractions(root, sources, ext_idx, unsupported)
+    # Preserve the last complete mapping until the whole batch can be reconciled.
+    if problems or any(w["code"] == "extraction.error" for w in warnings):
+        out["problems"] += problems + [w for w in warnings if w["code"] == "extraction.error"]
+        out["warnings"] += [w for w in warnings if w["code"] != "extraction.error"]
+        out["extractions"] = len(ext_idx)
+        out["units"] = sum(e["count"] for e in ext_idx.values())
+        return
     # a source that was extracted again: the plan follows its new unit numbers mechanically
     apply_reextractions(root, out, sources, shas, ext_idx)
     kitlib.refresh_unit_sources(root, sources, shas, ext_idx)
@@ -635,7 +632,7 @@ def coverage_path(root):
     return os.path.join(root, ".book-state", "plan", "coverage.json")
 
 
-def do_plan(root, out, rewrite=False):
+def do_plan(root, out, rewrite=False, keep=None):
     plan_raw, err = kitlib.load_plan(root)
     if err:
         out["problems"].append({"code": "plan.missing", "detail": err})
@@ -648,7 +645,13 @@ def do_plan(root, out, rewrite=False):
                              "listed for writing until then"} for i in fatal]
         return
     src0, _ = kitlib.walk_sources(root)                 # a run that stopped between stamp and plan
-    apply_reextractions(root, out, src0, kitlib.source_shas(src0), kitlib.extraction_index(root))
+    index = kitlib.extraction_index(root)
+    errors, notes, _, hashes = kitlib.check_extractions(root, src0, index)
+    blockers = errors + [w for w in notes if w["code"] == "extraction.error"]
+    if blockers:
+        out["problems"] += blockers
+        return
+    apply_reextractions(root, out, src0, hashes, index)
     plan_raw, _ = kitlib.load_plan(root)
     if isinstance(plan_raw, dict) and REVIEW_KEY in plan_raw:
         # the architect's answer to "does each replaced unit still belong where it is?" — a request
@@ -714,6 +717,29 @@ def do_plan(root, out, rewrite=False):
     raw, _ = kitlib.load_config(root)
     cfg, _ = kitlib.effective_config(raw)
     level = cfg["content"]["level"]
+    if keep:
+        if out["problems"]:
+            return
+        ledger = kitlib.load_ledger(root, level)
+        briefs = kitlib.load_briefed(root, level)
+        pending = kitlib.write_plan(root, plan, ext_idx, level)
+        for item in keep:
+            sid, _, reason = item.partition("=")
+            cid = sid.split(".")[0]
+            brief = briefs.get(cid, {})
+            ch = next((c for c in plan["chapters"] if c["id"] == cid), None)
+            draft = kitlib.draft_info(kitlib.draft_path(root, cid, level)) if ch else {}
+            if (not reason.strip() or sid not in pending.get(cid, {}).get("changed", [])
+                    or brief.get("body_version") != 2 or sid not in brief.get("baseline", {}) or draft.get("sha") != brief.get("before")
+                    or brief.get("sections") != kitlib.chapter_inputs(ch, ext_idx)["sections"]):
+                out["problems"].append({"code": "draft.review", "detail": f"{sid}: require a current delta briefing and review reason."})
+                return
+            entry = ledger[cid]
+            entry["sections"][sid] = brief["sections"][sid]
+            entry.setdefault("reviewed", {})[sid] = {"reason": reason.strip(), "input": brief["sections"][sid],
+                                                     "body": brief["baseline"][sid]}
+            out.setdefault("reviewed_unchanged", []).append(sid)
+        kitlib.save_ledger(root, level, ledger, briefs)
     kitlib.settle_ledger(root, plan, ext_idx, level)
     write = kitlib.write_plan(root, plan, ext_idx, level)
     if rewrite:                                         # the user asked for every chapter to be written again
@@ -724,37 +750,10 @@ def do_plan(root, out, rewrite=False):
 
     # one small file per chapter, so a writer or auditor never loads the whole plan
     slices_dir = os.path.join(root, ".book-state", "plan", "slices")
-    raw_by_id = {str(ch.get("id", "")).strip(): ch for ch in plan_raw.get("chapters", []) if isinstance(ch, dict)}
     keep = set()
-    for ch in plan["chapters"]:
-        cid = ch["id"]
-        if cid not in info["pages"]:
-            continue
-        units, paths = {}, []
-        for s in ch["sections"]:
-            rows = []
-            for epath, n, state in by_section.get(s["id"], []):
-                u = ext_idx[epath]["units"][n]
-                row = {"ref": f"ext:{epath}#U{n}", "state": state}
-                if u["priority"]:
-                    row["priority"] = u["priority"]
-                if u["keys"]:
-                    row["keys"] = u["keys"]
-                if "procedure" in u["flags"]:
-                    row["procedure"] = True
-                rows.append(row)
-                p = ".book-state/extractions/" + epath
-                if p not in paths:
-                    paths.append(p)
-            units[s["id"]] = rows
-        name = f"ch-{cid}.json"
+    for name, data in kitlib.chapter_slices(plan_raw, plan, cfg, info, by_section, ext_idx, write):
         keep.add(name)
-        write_json(os.path.join(slices_dir, name), {
-            "kit": kitlib.KIT_VERSION, "level": level, "language": cfg["book"]["language"],
-            "book_title": cfg["book"]["title"], "chapter": raw_by_id.get(cid, {}),
-            "units": units, "extractions": paths,
-            "draft": f".book-state/drafts/L{level}/ch-{cid}.html",
-            "write": write.get(cid, {"mode": "full"})})
+        write_json(os.path.join(slices_dir, name), data)
     if os.path.isdir(slices_dir):
         for name in os.listdir(slices_dir):
             if name.endswith(".json") and name not in keep:
@@ -817,7 +816,8 @@ def _next_id(findings):
 
 def _review_current(root, level, tag, out):
     sources, unsupported = kitlib.walk_sources(root)
-    errors, notes, _, shas = kitlib.check_extractions(root, sources, kitlib.extraction_index(root), unsupported)
+    ext = kitlib.extraction_index(root)
+    errors, notes, _, shas = kitlib.check_extractions(root, sources, ext, unsupported)
     if errors or any(n["code"] in ("extraction.rename_pending", "extraction.stale", "extraction.error") for n in notes):
         out["problems"].append({"code": "audit.stale", "detail": "Refresh the source extractions before review."})
         return None
@@ -826,7 +826,17 @@ def _review_current(root, level, tag, out):
         out["problems"].append({"code": "audit.stale",
                                 "detail": "Missing or stale review_id. Validate, rescan and repeat the review."})
         return None
-    return snapshot
+    # Recheck on-disk pages as well as input hashes. No coverage or report writes.
+    import validate_book
+    problems, _, _ = validate_book.run(root, kitlib.resolve_templates(root), candidate=os.path.join(root, "book"))
+    try:
+        versions = kitlib.review_versions(root, level, ext) if not problems else None
+    except (OSError, ValueError, KeyError, TypeError):
+        versions = None
+    if not versions or snapshot != kitlib.audit_snapshot(root, level):
+        out["problems"].append({"code": "audit.stale", "detail": "Published book must match a valid current build."})
+        return None
+    return snapshot, versions
 
 
 def _verdict(item):
@@ -854,9 +864,12 @@ def do_recheck(root, out, n, path, cfg):
         return
     level = cfg["content"]["level"]
     if (not isinstance(part, dict) or not isinstance(part.get("results"), list)
-            or part.get("mode", "recheck") != "recheck" or part.get("level", level) != level
+            or part.get("mode", "recheck") != "recheck" or type(part.get("level", level)) is not int or part.get("level", level) != level
             or not _records(part.get("findings", []))):
         out["problems"].append({"code": "audit.recheck", "detail": "Malformed recheck. No findings changed."})
+        return
+    if not all(kitlib.valid_finding(f) for f in part.get("findings", [])):
+        out["problems"].append({"code": "audit.finding", "detail": "Provide location, description and suggested_fix for every new finding."})
         return
     if part.get("sourceReads", []) != []:
         out["problems"].append({"code": "audit.budget", "detail": "Recheck only the approved fixes. No source sampling."})
@@ -867,6 +880,10 @@ def do_recheck(root, out, n, path, cfg):
     if (not all(_verdict(r) for r in results) or len(results) != len(authorized)
             or {r["id"] for r in results} != authorized or not authorized.issubset(by_id)):
         out["problems"].append({"code": "audit.scope", "detail": "Give one fixed or still_open verdict per approved ID only."})
+        return
+    if any(r["resolution"] == "fixed" and by_id[r["id"]].get("by") == "script" for r in results):
+        out["problems"].append({"code": "audit.evidence",
+                                "detail": "A missing or invalid part needs a fresh audit of that part, not a verdict."})
         return
     fixed, still = [], []
     for r in results:
@@ -890,9 +907,24 @@ def do_recheck(root, out, n, path, cfg):
     for i, f in enumerate(new):
         report["findings"].append(dict({"id": f"F{nxt + i}"}, **f, resolution="open"))
     open_now = [f for f in report["findings"] if isinstance(f, dict) and _open(f)]
-    snapshot = _review_current(root, level, part.get("review_id"), out)
-    if not snapshot:
+    evidence = _review_current(root, level, part.get("review_id"), out)
+    if not evidence:
         return
+    snapshot, versions = evidence
+    before = report.get("versions", {})
+    changed = {k for k in before.keys() | versions.keys() if before.get(k) != versions.get(k)}
+    pending = set()
+    for key in changed:
+        fixes = [by_id[fid] for fid in authorized if _finding_part(by_id[fid]) == key]
+        if not kitlib.changes_covered(before.get(key), versions.get(key), fixes):
+            pending.add(key)
+    if pending:
+        # A removed chapter is checked by cross review. Do not request a nonexistent part.
+        pending = (pending & versions.keys()) | {"cross"}
+        report["needs_review"] = sorted(pending)
+        report["scope_verified"] = False
+        report["parts"] = [k for k in report.get("parts", []) if k not in pending and k in versions]
+    report["versions"] = versions
     report["snapshot"] = snapshot
     report["review_id"] = part["review_id"]
     report["status"] = "pending_approval" if open_now else "applied"
@@ -901,7 +933,8 @@ def do_recheck(root, out, n, path, cfg):
     os.remove(path)
     out["audit"] = {"report": f".book-state/audits/audit-{n}.json", "status": report["status"], "level": level,
                     "recheck": {"fixed": fixed, "still_open": still, "new": [f"F{nxt + i}" for i in range(len(new))]},
-                    "open": report["open"], "findings": [_line(f) for f in open_now]}
+                    "open": report["open"], "findings": [_line(f) for f in open_now],
+                    "parts": report["parts"], "scope_verified": report["scope_verified"]}
 
 
 def do_merge_audit(root, out, expect, mode):
@@ -930,9 +963,15 @@ def do_merge_audit(root, out, expect, mode):
     if error or not chapters or any(not cid.isdigit() for cid in chapters):
         out["problems"].append({"code": "audit.plan", "detail": error or "No valid chapters to audit."})
         return
-    if mode != "scope":
+    if mode == "scope":
+        requested = {x.removeprefix("ch-") for x in (expect or [])}
+        supplied = {x.removeprefix("ch-") for x, _ in parts[n]}
+        if not requested or not requested <= set(chapters + ["cross"]) or not supplied <= requested:
+            out["problems"].append({"code": "audit.scope", "detail": "Declare the requested chapter IDs and/or cross with --expect."})
+            return
+    else:
         expect = list(dict.fromkeys(chapters + ["cross"] + (expect or [])))
-    findings, reads, labels = [], [], []
+    findings, reads, labels, reviewed_parts = [], [], [], []
     verdicts, superseded = {}, []
     previous, prior = kitlib.audit_latest(root, level)
     owners = {f["id"]: _finding_part(f) for f in prior["findings"] if isinstance(f, dict) and _open(f)} \
@@ -953,11 +992,15 @@ def do_merge_audit(root, out, expect, mode):
         if not isinstance(data, dict) or not _records(data.get("findings")):
             synthetic(label, f"audit part {os.path.basename(path)} is unreadable — this part of the book was not audited")
             continue
+        if not all(kitlib.valid_finding(f) for f in data["findings"]):
+            out["problems"].append({"code": "audit.finding",
+                                    "detail": f"{label}: every finding needs location, description and suggested_fix. Resubmit this part."})
+            return
         if not tag or data.get("review_id") != tag:
             out["problems"].append({"code": "audit.stale", "detail": f"{label}: missing or stale review_id. Repeat the review."})
             return
-        if data.get("level") in kitlib.LEVELS and data["level"] != level:
-            synthetic(label, f"audit part {os.path.basename(path)} examined the level-{data['level']} edition but "
+        if type(data.get("level")) is not int or data["level"] != level:
+            synthetic(label, f"audit part {os.path.basename(path)} examined the level-{data.get('level')!r} edition but "
                              f"content.level is {level} — this part of the current edition was not audited")
             continue
         if (label != "cross" and (not label.startswith("ch-") or label[3:] not in chapters)) or (
@@ -973,6 +1016,8 @@ def do_merge_audit(root, out, expect, mode):
         if len(samples) > limit:
             synthetic(label, f"{label} exceeded its source check budget ({len(samples)} reads, {limit} allowed).",
                       fix="Use the chapter allocation from scan.", typ="consistency")
+        else:
+            reviewed_parts.append(label)
         reads.extend(dict(r, part=label) for r in samples)
         votes = data.get("prior", [])
         if not isinstance(votes, list) or not all(_verdict(v) for v in votes):
@@ -1003,6 +1048,7 @@ def do_merge_audit(root, out, expect, mode):
     # without a word about an old finding does not make it disappear: it is carried and marked.
     # Reports about another level's edition are not touched: their findings point at other drafts.
     carried, closed = 0, []
+    carry_checks = []
     for name in sorted(os.listdir(adir)):
         mo = re.fullmatch(r"audit-(\d+)\.json", name)
         if not mo or int(mo.group(1)) >= n:
@@ -1037,8 +1083,10 @@ def do_merge_audit(root, out, expect, mode):
             item["resolution"] = f.get("resolution") or "open"
             if f.get("by") == "script":
                 item["by"] = "script"
-            if part in labels and verdict != "still_open":
-                item["unconfirmed"] = True
+            if verdict != "still_open":
+                if part in labels:
+                    item["unconfirmed"] = True
+                carry_checks.append((item, old.get("versions") or {}, f.get("stale_evidence")))
             if note:
                 item["recheck_note"] = note
             findings.append(item)
@@ -1052,16 +1100,34 @@ def do_merge_audit(root, out, expect, mode):
         f.setdefault("resolution", "open")
     summary = {s: sum(1 for f in findings if f["severity"] == s) for s in SEVERITIES}
     chapters = sorted((x[3:] for x in labels if x.startswith("ch-")), key=lambda c: int(c) if c.isdigit() else 0)
-    snapshot = _review_current(root, level, tag, out)
-    if not snapshot:
+    evidence = _review_current(root, level, tag, out)
+    if not evidence:
         return
+    snapshot, versions = evidence
     report = {"id": f"A{n}", "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-              "snapshot": snapshot, "review_id": tag,
+              "snapshot": snapshot, "review_id": tag, "versions": versions,
               "mode": mode or "full", "level": level,
-              "scope": "book" if (mode or "full") == "full" else chapters,
+              "parts": reviewed_parts, "scope_verified": reviewed_parts == labels,
+              "scope": "book" if (mode or "full") == "full" else chapters + (["cross"] if "cross" in labels else []),
               "status": "pending_approval" if findings else "clean",
               "summary": summary, "sourceReads": reads,
-              "findings": [dict({"id": f["id"]}, **{k: v for k, v in f.items() if k != "id"}) for f in findings]}
+              "findings": findings}
+    # Preserve pending parts from a previous limited recheck until actually reviewed.
+    outstanding = {part if part in versions else "cross" for part in (prior or {}).get("needs_review", [])}
+    outstanding.difference_update(reviewed_parts)
+    for item, old_versions, was_stale in carry_checks:
+        part = item["part"]
+        # A cross-chapter conclusion also depends on all chapter revisions.
+        same = old_versions == versions if part == "cross" else (
+            part in versions and old_versions.get(part) == versions[part])
+        if was_stale or not same:
+            if part not in versions:
+                item["part"] = "cross"  # removed chapters can only be resolved by the overview
+            item.update(unconfirmed=True, stale_evidence=True)
+            outstanding.add(item["part"])
+    if outstanding:
+        report["needs_review"] = sorted(outstanding)
+        report["scope_verified"] = False
     path = os.path.join(adir, f"audit-{n}.json")
     write_json(path, report)
     for old_path, old in superseded:
@@ -1075,7 +1141,8 @@ def do_merge_audit(root, out, expect, mode):
         if os.path.exists(part):
             os.remove(part)
     out["audit"] = {"report": f".book-state/audits/audit-{n}.json", "status": report["status"], "level": level,
-                    "summary": summary, "parts": labels, "carried": carried, "closed_prior": closed,
+                    "summary": summary, "parts": reviewed_parts, "scope_verified": report["scope_verified"],
+                    "scope": report["scope"], "carried": carried, "closed_prior": closed,
                     "findings": [_line(f) for f in findings]}
 
 
@@ -1114,8 +1181,15 @@ def do_set_audit(root, out, status, number, confirm):
         return
     gate_note = None
     if status == "approved":
+        if kitlib.review_blockers(report):
+            out["problems"].append({"code": "audit.evidence", "detail": "Complete the outstanding reviews before requesting approval."})
+            return
         if not report.get("snapshot") or report["snapshot"] != kitlib.audit_snapshot(root, level):
             out["problems"].append({"code": "audit.stale", "detail": "Book inputs changed. Update and audit before approval."})
+            return
+        if kitlib.batch_limit_reached(report, kitlib.effective_config(raw)[0]):
+            out["problems"].append({"code": "audit.batches",
+                                    "detail": f"Audit A{n} has reached its fix limit. Report open items and stop."})
             return
         receipt_path = os.path.join(kitlib.audits_dir(root), "confirmation.json")
         receipt = read_json(receipt_path) or {}
@@ -1128,15 +1202,7 @@ def do_set_audit(root, out, status, number, confirm):
             out["problems"].append({"code": "audit.scope", "detail": "Approval does not match open findings."})
             return
     if status == "approved" and now == "pending_approval":
-        acfg = kitlib.effective_config(raw)[0]["audit"]
         batches = report.get("batches") if isinstance(report.get("batches"), int) else 0
-        if batches >= acfg["max_fix_batches"]:
-            out["problems"].append({"code": "audit.batches",
-                                    "detail": f"audit A{n} already had {batches} fix batches (audit.max_fix_batches = "
-                                              f"{acfg['max_fix_batches']}). Findings that survive that many rounds need "
-                                              "a decision, not another round: stop and tell the user — "
-                                              "$book-kit audit-book makes a fresh report that carries what is still open"})
-            return
         report["approved_ids"] = ids
         gate_note = "Confirmed report revision " + confirm
         report["batches"] = batches + 1
@@ -1161,9 +1227,12 @@ def do_set_audit(root, out, status, number, confirm):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sources", action="store_true")
+    ap.add_argument("--summary", action="store_true", help="return counts for completed source moves/removals")
     ap.add_argument("--renumber", nargs="+", metavar="OLD=NEW")
     ap.add_argument("--stamp", action="store_true")
     ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--keep-section", action="append", metavar="ID=REASON",
+                    help="with --plan after a delta briefing, record why an unchanged section is still accurate")
     ap.add_argument("--rewrite", action="store_true", help="with --plan: every chapter is to be written again in full")
     ap.add_argument("--merge-audit", action="store_true")
     ap.add_argument("--expect", nargs="*", metavar="PART", help="with --merge-audit: parts that must exist (chapter ids, 'cross')")
@@ -1174,6 +1243,8 @@ def main():
     ap.add_argument("--audit", type=int, metavar="N", help="with --set-audit: the report number (default: the latest)")
     ap.add_argument("--root", help="book project root (default: current directory or $BOOK_ROOT)")
     args = ap.parse_args()
+    if args.keep_section and (not args.plan or args.rewrite or args.stamp or args.sources or args.renumber):
+        ap.error("--keep-section requires a separate --plan")
     if (args.set_audit or args.merge_audit) and sum(map(bool, (
             args.set_audit, args.merge_audit, args.sources, args.renumber, args.stamp, args.plan))) != 1:
         ap.error("audit actions must run separately")
@@ -1182,12 +1253,21 @@ def main():
     root = kitlib.resolve_root(args.root)
     kitlib.require_book_project(root)
     out = {"kit": kitlib.KIT_VERSION, "problems": [], "warnings": []}
+    raw_config, error = kitlib.load_config(root)
+    if error:
+        out.update(status="FAIL", problems=[kitlib.config_problem(error)])
+        print(json.dumps(out, ensure_ascii=False))
+        return 1
     migrated = kitlib.migrate_layout(root)
     if migrated:
         out["migrated"] = migrated
     try:
         if args.sources:
             do_sources(root, out)
+            if args.summary:
+                for field in ("remapped", "removedExtractions", "removedOfficeCache"):
+                    if field in out:
+                        out[field + "_count"] = len(out.pop(field))
         if args.renumber:
             pairs = {}
             for item in args.renumber:
@@ -1200,14 +1280,19 @@ def main():
         if args.stamp:
             do_stamp(root, out)
         if args.plan and not out["problems"]:
-            do_plan(root, out, rewrite=args.rewrite)
+            do_plan(root, out, rewrite=args.rewrite, keep=args.keep_section)
         if args.merge_audit:
             do_merge_audit(root, out, args.expect, args.mode)
-            if out.get("audit", {}).get("status") == "pending_approval":
+            if out.get("audit"):
                 report = read_json(os.path.join(root, out["audit"]["report"]))
-                if report.get("snapshot"):
+                blockers = kitlib.review_blockers(report)
+                if blockers:
+                    out["audit"]["needs_review"] = blockers
+                elif kitlib.batch_limit_reached(report, kitlib.effective_config(raw_config)[0]):
+                    out["audit"]["approval"] = {"blocked": True, "reason": "audit.batches"}
+                elif report.get("status") == "pending_approval" and report.get("snapshot"):
                     out["audit"]["confirmation"] = kitlib.approval_code(report)
-                else:
+                elif not report.get("snapshot"):
                     out["problems"].append({"code": "audit.stale", "detail": "Missing book inputs. Restore and review again."})
         if args.set_audit:
             do_set_audit(root, out, args.set_audit, args.audit, args.confirm)

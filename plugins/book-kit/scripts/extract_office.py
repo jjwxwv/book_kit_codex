@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Turn .pptx / .docx sources into markdown so agents never open the binaries (extractor v3).
+"""Turn .pptx / .docx sources into markdown so agents never open the binaries (extractor v5).
 
-Standard library only — no python-pptx / python-docx needed. Reads the Office XML directly, so
-nothing a slide or page says is dropped without a trace:
+Standard library only — no python-pptx / python-docx needed. Reads the Office XML directly.
+Check ambiguous mathematical notation against the original layout.
   * equations typed in the Office equation editor become  [math: s^2 = (∑(x_i − x̄)^2)/(n − 1)]
   * shapes PowerPoint wraps in mc:AlternateContent (every text box that holds an equation) are read
   * SmartArt text, table cells, chart data, text boxes, footnotes, line breaks and alt text are kept
   * what cannot be turned into text is counted and marked in place: [visual] pictures,
     [object] embedded OLE objects (Equation Editor 3.0, MathType, Excel sheets)
+  * v5: all indexed chart points and series, including blanks and zero.
+  * v4: preserve leading minus signs in tables and notes, and directly formatted super/subscripts.
   * v3: endnotes; numbered lists as "1." items (so steps stay recognisable as steps); lines longer
     than 1800 characters are wrapped, because the reading tool may cut over-long lines. A text
     source (.md/.txt/.html) that has such lines gets a wrapped copy the same way — its content is
@@ -20,6 +22,7 @@ Output: .book-state/extracted-office/<sha256 first 12>.md (cached by content has
 version). Prints a JSON summary; exit 0 unless the directory is not a book project (2).
 """
 import argparse
+import hashlib
 import json
 import os
 import posixpath
@@ -200,6 +203,24 @@ def math_text(el, stats):
 
 
 # ----------------------------------------------------------------------------- DrawingML text (pptx, charts, SmartArt)
+def script_run(text, kind, stats):
+    """Keep formatted digits legible, including exponents split across runs."""
+    if not text or not kind:
+        return text
+    stats["scripts"] += 1
+    digits = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾" if kind == "superscript" else "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎"
+    if re.fullmatch(r"[0-9()+−=-]+", text):
+        return text.replace("−", "-").translate(str.maketrans("0123456789+-=()", digits))
+    return ("^" if kind == "superscript" else "_") + "{" + text + "}"
+
+
+def cell_text(body, stats):
+    # No synthetic bullet to strip. A leading minus belongs to the source.
+    lines = [x.strip() for x in a_text_body(body, stats, bullet="")]
+    stats["signed"] += sum(x.startswith("-") for x in lines)
+    return lines
+
+
 def a_paragraph(p, stats):
     """(indent level, text) of an a:p — runs, fields, line breaks and equations in reading order."""
     out = []
@@ -209,7 +230,14 @@ def a_paragraph(p, stats):
             tag = T(c)
             if tag in ("a:r", "a:fld"):
                 t = child(c, "a:t")
-                out.append(t.text or "" if t is not None else "")
+                props = child(c, "a:rPr")
+                base = (props.get("baseline") or "0").rstrip("%") if props is not None else "0"
+                try:
+                    shift = float(base)
+                except ValueError:
+                    shift = 0
+                kind = "superscript" if shift > 0 else "subscript" if shift < 0 else None
+                out.append(script_run(t.text or "" if t is not None else "", kind, stats))
             elif tag == "a:br":
                 out.append("\n")
             elif tag == "a14:m":
@@ -237,27 +265,122 @@ def a_text_body(body, stats, bullet="- "):
     return lines
 
 
+def chart_points(holder):
+    """OOXML caches omit blank points. Preserve both the length and the real indices."""
+    if holder is None:
+        return {}, 0
+    if descendants(holder, "c:multiLvlStrRef"):
+        raise ValueError("Multi-level chart labels require a PDF export for verification")
+    counts = descendants(holder, "c:ptCount")
+    points = descendants(holder, "c:pt")
+    if not counts and not points:
+        raise ValueError("Missing chart data cache. Refresh in PowerPoint or supply a PDF export")
+    size = int(counts[0].get("val", "")) if counts else 0
+    values = {}
+    for pt in points:
+        idx = int(pt.get("idx", ""))
+        if idx < 0 or idx in values:
+            raise ValueError("Invalid or duplicate chart point index")
+        v = child(pt, "c:v")
+        values[idx] = (v.text or "").strip() if v is not None else ""
+        size = max(size, idx + 1)
+    if size < 0 or size > 1_048_576:
+        raise ValueError("Unsupported chart length. Supply a PDF export for verification")
+    return values, size
+
+
+def chart_title(el):
+    text = descendants(el, "a:t") or descendants(el, "c:v")
+    return " ".join((t.text or "").strip() for t in text).strip()
+
+
+def chart_axes(root):
+    """Preserve raw data and its units separately, including secondary axes."""
+    for axis in root.iter():
+        if T(axis) not in ("c:catAx", "c:dateAx", "c:valAx", "c:serAx"):
+            continue
+        title = chart_title(child(axis, "c:title"))
+        fmt = child(axis, "c:numFmt")
+        code = fmt.get("formatCode") if fmt is not None else None
+        if code and code.strip().casefold() == "general":
+            code = None
+        unit = find(axis, "c:dispUnits", "c:builtInUnit")
+        custom = find(axis, "c:dispUnits", "c:custUnit")
+        scale = unit if unit is not None else custom
+        if not (title or code or scale is not None):
+            continue
+        fields = [T(axis)[2:]]
+        for key in ("axId", "axPos"):
+            value = child(axis, "c:" + key)
+            if value is not None:
+                fields.append(f"{key}={value.get('val')}")
+        if title:
+            fields.append("title=" + title)
+        if code:
+            fields.append("format=" + code)
+        if scale is not None:
+            fields.append("displayUnits=" + str(scale.get("val")))
+        yield "  - [axis] " + ", ".join(fields)
+
+
 def chart_lines(pkg, part, stats):
     root = pkg.xml(part)
-    if root is None:
-        return ["- [chart] could not be read"]
+    series = descendants(root, "c:ser")
+    if not series:
+        raise ValueError("Unreadable chart or missing chart series. Supply a PDF export")
     stats["charts"] += 1
-    title = ""
     title_el = find(root, "c:chart", "c:title")
-    if title_el is not None:
-        title = " ".join((t.text or "").strip() for t in descendants(title_el, "a:t")).strip()
-    lines = [f"- [chart] {title}".rstrip()]
-    for ser in descendants(root, "c:ser")[:12]:
-        def values(name):
-            holder = child(ser, name)
-            return [(v.text or "").strip() for pt in descendants(holder, "c:pt") for v in pt if T(v) == "c:v"] \
-                if holder is not None else []
-        name = " ".join(values("c:tx")) or "series"
-        cats = values("c:cat") or values("c:xVal")
-        vals = values("c:val") or values("c:yVal")
-        pairs = [f"{c}={v}" for c, v in zip(cats, vals)] if cats and len(cats) == len(vals) else vals
-        shown = ", ".join(pairs[:40]) + (f", … ({len(pairs)} points)" if len(pairs) > 40 else "")
-        lines.append(f"  - {name}: {shown}")
+    title = chart_title(title_el)
+    # Keep changes to the original chart XML in the slide fingerprint.
+    digest = hashlib.sha256(pkg.zip.read(part)).hexdigest()[:24]
+    lines = [f"- [chart] {title}".rstrip(), f"  <!-- chart-source {digest} -->"]
+    axes = list(chart_axes(root))
+    if axes:
+        lines.extend(axes)
+        stats["chartlabels"] += 1
+    bubbles = {ser for chart in descendants(root, "c:bubbleChart") for ser in descendants(chart, "c:ser")}
+    for n, ser in enumerate(series, 1):
+        tx = child(ser, "c:tx")
+        name = " ".join((v.text or "").strip() for v in descendants(tx, "c:v")).strip()
+        if not name:
+            name = " ".join((v.text or "").strip() for v in descendants(tx, "a:t")).strip() or f"series {n}"
+
+        def axis(key, fallback):
+            holder = child(ser, key)
+            return holder if holder is not None else child(ser, fallback)
+
+        formats = []
+        for dimension, source in (("x", axis("c:cat", "c:xVal")), ("y", axis("c:val", "c:yVal")),
+                                  ("size", child(ser, "c:bubbleSize"))):
+            codes = list(dict.fromkeys(t.text.strip() for t in descendants(source, "c:formatCode")
+                                       if t.text and t.text.strip() and t.text.strip().casefold() != "general"))
+            if codes:
+                formats.append(dimension + "=" + ", ".join(codes))
+        if formats:
+            lines.append(f"  - [number formats, raw values below] {name}: " + ", ".join(formats))
+            stats["chartlabels"] += 1
+        cats, nc = chart_points(axis("c:cat", "c:xVal"))
+        vals, nv = chart_points(axis("c:val", "c:yVal"))
+        if not nv:
+            raise ValueError(f"Missing chart values for {name}. Verify the original chart")
+        # Limit line length without dropping data at the end of the series.
+        bubble = ser in bubbles or child(ser, "c:bubbleSize") is not None
+        sizes, ns = chart_points(child(ser, "c:bubbleSize"))
+        if bubble:
+            if not nc or not ns or not any(sizes.values()):
+                raise ValueError(f"Missing bubble coordinates or sizes for {name}. Verify the original chart")
+            stats["bubblecharts"] += 1
+        size = max(nc, nv, ns)
+        for start in range(0, size, 40):
+            pairs = []
+            for i in range(start, min(start + 40, size)):
+                if bubble:
+                    x, y, magnitude = (axis_data.get(i) or "[blank]" for axis_data in (cats, vals, sizes))
+                    pairs.append(f"#{i + 1} (x={x}, y={y}, bubbleSize={magnitude})")
+                    continue
+                label = cats.get(i) or f"#{i + 1}"
+                pairs.append(f"{label}={vals.get(i) or '[blank]'}")
+            lines.append(f"  - {name}: " + ", ".join(pairs))
     return lines
 
 
@@ -305,13 +428,13 @@ def pptx_shape(el, pkg, rels, stats, lines, depth=0):
             for tr in tbl:
                 if T(tr) != "a:tr":
                     continue
-                cells = [" / ".join(x.lstrip("- ").strip() for x in a_text_body(child(tc, "a:txBody"), stats))
+                cells = [" / ".join(cell_text(child(tc, "a:txBody"), stats))
                          for tc in tr if T(tc) == "a:tc"]
                 lines.append("| " + " | ".join(cells) + " |")
         elif uri.endswith("/chart"):
             ref = next((c for c in data if T(c) == "c:chart"), None)
             target = rels.get(A(ref, "r:id")) if ref is not None else None
-            lines.extend(chart_lines(pkg, target[1], stats) if target else ["- [chart] (data part missing)"])
+            lines.extend(chart_lines(pkg, target[1] if target else None, stats))
         elif uri.endswith("/diagram"):
             ref = next((c for c in data if T(c) == "dgm:relIds"), None)
             target = rels.get(A(ref, "r:dm")) if ref is not None else None
@@ -347,8 +470,11 @@ def pptx_to_md(pkg, name, stats):
         before = dict(stats)
         tree = find(root, "p:cSld", "p:spTree")
         for el in tree if tree is not None else []:
-            pptx_shape(el, pkg, rels, stats, lines)
-        pics, ole = stats["pictures"] - before["pictures"], stats["ole"] - before["ole"]
+            try:
+                pptx_shape(el, pkg, rels, stats, lines)
+            except ValueError as exc:
+                raise ValueError(f"Slide {i}: {exc}") from exc
+        pics = stats["pictures"] - before["pictures"]
         if pics:
             lines.append(f"- [visual] {pics} picture(s) on this slide are NOT extracted — infer nothing from them; "
                          "flag a gap if a picture carries the teaching content (ask for a PDF export of the deck)")
@@ -359,7 +485,7 @@ def pptx_to_md(pkg, name, stats):
             for sp in descendants(notes_root, "p:sp"):
                 ph = find(sp, "p:nvSpPr", "p:nvPr", "p:ph")
                 if ph is not None and ph.get("type") == "body":
-                    notes += [x.lstrip("- ").strip() for x in a_text_body(child(sp, "p:txBody"), stats)]
+                    notes += cell_text(child(sp, "p:txBody"), stats)
             if notes:
                 lines.append("> notes: " + " / ".join(notes))
         lines.append("")
@@ -398,13 +524,20 @@ def _ordered(numbering, numpr):
 
 def docx_styles(pkg, numbering=None):
     """({style id: heading level} for heading styles — by outline level or by name, in any UI
-    language —, {style ids that make a paragraph a list item}, {those that number it})."""
+    language —, list styles, numbered styles, effective vertical alignments)."""
     root = pkg.xml("word/styles.xml")
     raw, lists, ordered = {}, set(), set()
+    alignments = {}
+    default_paragraph = None
     for st in root if root is not None else []:
         if T(st) != "w:style":
             continue
         sid = A(st, "w:styleId") or ""
+        if A(st, "w:type") == "paragraph" and A(st, "w:default") in ("1", "true", "on"):
+            default_paragraph = sid
+        align = find(st, "w:rPr", "w:vertAlign")
+        if align is not None:
+            alignments[sid] = A(align, "w:val")
         name_el, based, ppr = child(st, "w:name"), child(st, "w:basedOn"), child(st, "w:pPr")
         outline = child(ppr, "w:outlineLvl") if ppr is not None else None
         raw[sid] = ((A(name_el, "w:val") or "") if name_el is not None else "",
@@ -438,19 +571,43 @@ def docx_styles(pkg, numbering=None):
 
     for sid in raw:
         level(sid)
-    return levels, lists, ordered
+        current, seen = sid, set()
+        while current in raw and current not in seen:
+            if current in alignments:
+                alignments[sid] = alignments[current]
+                break
+            seen.add(current)
+            current = raw[current][1]
+    # A run without a character style inherits the paragraph's effective style.
+    if default_paragraph in alignments:
+        alignments[None] = alignments[default_paragraph]
+    return levels, lists, ordered, alignments
 
 
-def w_paragraph(p, stats, extra):
+def w_paragraph(p, stats, extra, alignments):
     """Text of a w:p in reading order. Text boxes and footnote marks found on the way are
     appended to `extra` so they are emitted right after the paragraph."""
+    style = find(p, "w:pPr", "w:pStyle")
+    paragraph_kind = alignments.get(A(style, "w:val") if style is not None else None)
     out = []
 
     def walk(node):
         for c in node:
             tag = T(c)
             if tag == "w:r":
+                start = len(out)
                 walk(c)
+                align = find(c, "w:rPr", "w:vertAlign")
+                run_style = find(c, "w:rPr", "w:rStyle")
+                kind = paragraph_kind
+                if run_style is not None:
+                    kind = alignments.get(A(run_style, "w:val"), kind)
+                if align is not None:  # An explicit baseline cancels any inherited script.
+                    kind = A(align, "w:val")
+                elif kind in ("superscript", "subscript"):
+                    stats["stylescripts"] += 1
+                if kind in ("superscript", "subscript"):
+                    out[start:] = [script_run("".join(out[start:]), kind, stats)]
             elif tag == "w:t":
                 out.append(c.text or "")
             elif tag == "w:tab":
@@ -478,7 +635,7 @@ def w_paragraph(p, stats, extra):
                     stats["textboxes"] += 1
                     for inner in boxes[0]:
                         if T(inner) == "w:p":
-                            t = w_paragraph(inner, stats, extra)
+                            t = w_paragraph(inner, stats, extra, alignments)
                             if t:
                                 extra.append(f"[text box] {t}")
                 elif tag == "w:object":
@@ -502,12 +659,12 @@ def w_paragraph(p, stats, extra):
 
 
 def docx_blocks(parent, styles, stats, lines, counter):
-    levels, list_styles, ordered_styles, numbering = styles
+    levels, list_styles, ordered_styles, alignments, numbering = styles
     for el in parent:
         tag = T(el)
         if tag == "w:p":
             extra = []
-            text = w_paragraph(el, stats, extra)
+            text = w_paragraph(el, stats, extra, alignments)
             ppr = child(el, "w:pPr")
             level = None
             is_list = numbered = False
@@ -547,10 +704,27 @@ def docx_blocks(parent, styles, stats, lines, counter):
                         continue
                     parts, extra = [], []
                     for p in descendants(tc, "w:p"):
-                        t = w_paragraph(p, stats, extra)
+                        t = w_paragraph(p, stats, extra, alignments)
                         if t:
                             parts.append(t.replace("\n", " "))
-                    cells.append(" / ".join(parts + extra))
+                    text = " / ".join(parts + extra)
+                    span = find(tc, "w:tcPr", "w:gridSpan")
+                    width = int(A(span, "w:val") or "1") if span is not None else 1
+                    if not 1 <= width <= 16384:
+                        raise ValueError(f"Invalid merged cell width in table {counter['tables']}")
+                    vertical = find(tc, "w:tcPr", "w:vMerge")
+                    if vertical is not None:
+                        kind = A(vertical, "w:val") or "continue"
+                        if kind not in ("restart", "continue"):
+                            raise ValueError(f"Unknown vertical merge in table {counter['tables']}")
+                        marker = "[starts vertical merge]" if kind == "restart" else "[merged above]"
+                        text = (text + " " + marker).strip()
+                    if width > 1 or vertical is not None:
+                        stats["mergedcells"] += 1
+                    if width > 1:
+                        text += f" [spans {width} columns]"
+                    cells.append(text)
+                    cells.extend(["[merged left]"] * (width - 1))
                 lines.append("| " + " | ".join(cells) + " |")
             lines.append("")
         elif tag == "w:sdt":
@@ -568,7 +742,8 @@ def docx_to_md(pkg, name, stats):
         raise ValueError("word/document.xml is missing (not a .docx?)")
     lines = [f"# DOCX extraction: {name}", ""]
     numbering = docx_numbering(pkg)
-    docx_blocks(body, docx_styles(pkg, numbering) + (numbering,), stats, lines, {"tables": 0})
+    styles = docx_styles(pkg, numbering)
+    docx_blocks(body, styles + (numbering,), stats, lines, {"tables": 0})
     for part, tag, mark, key, title in (("word/footnotes.xml", "w:footnote", "fn", "footnotes", "Footnotes"),
                                         ("word/endnotes.xml", "w:endnote", "en", "endnotes", "Endnotes")):
         notes = pkg.xml(part)
@@ -576,7 +751,7 @@ def docx_to_md(pkg, name, stats):
         for fn in notes if notes is not None else []:
             if T(fn) != tag or A(fn, "w:type") in ("separator", "continuationSeparator", "continuationNotice"):
                 continue
-            text = " ".join(t for t in (w_paragraph(p, stats, []) for p in descendants(fn, "w:p")) if t)
+            text = " ".join(t for t in (w_paragraph(p, stats, [], styles[3]) for p in descendants(fn, "w:p")) if t)
             if text:
                 shown.append(f"- [{mark} {A(fn, 'w:id')}] {text}")
         if shown:
@@ -611,7 +786,8 @@ def wrap_long_lines(text, stats):
 
 # ----------------------------------------------------------------------------- driver
 STAT_KEYS = ["slides", "equations", "smartart", "wrapped", "textboxes", "charts", "tables", "footnotes", "endnotes",
-             "longlines", "pictures", "ole"]
+             "longlines", "pictures", "ole", "signed", "scripts", "bubblecharts", "stylescripts",
+             "mergedcells", "chartlabels"]
 
 
 def extract(root, rel):

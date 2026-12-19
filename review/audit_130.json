@@ -1,0 +1,324 @@
+{
+  "office": {
+    "source": {
+      "mean_A": -10,
+      "mean_B": 10,
+      "notes": "-12.5 degrees",
+      "ppt_formula": "10² = 100",
+      "docx": [
+        "10² = 100",
+        "x₁"
+      ]
+    },
+    "deck": [
+      "  - 102 = 100",
+      "> notes: 12.5 degrees",
+      "| set | mean | sd |",
+      "| A | 10 | 0.71 |",
+      "| B | 10 | 6.32 |"
+    ],
+    "document": [
+      "",
+      "# DOCX extraction: 2 สูตร.docx",
+      "",
+      "102 = 100",
+      "",
+      "x1"
+    ],
+    "stamp": 0,
+    "stamp_errors": [],
+    "after_change_to_positive": {
+      "same_body": true,
+      "scan": [
+        {
+          "reason": "changed",
+          "keep": [
+            {
+              "unit": 1,
+              "at": "s.1"
+            },
+            {
+              "unit": 2,
+              "at": "s.2"
+            },
+            {
+              "unit": 3,
+              "at": "s.3"
+            },
+            {
+              "unit": 4,
+              "at": "s.4"
+            }
+          ],
+          "read_ranges": []
+        }
+      ]
+    }
+  },
+  "format_only": {
+    "assigned": {
+      "1": {
+        "mode": "delta",
+        "changed": [
+          "1"
+        ],
+        "added": [],
+        "removed": [],
+        "reordered": false
+      }
+    },
+    "source": "ค่าเฉลี่ยเลขคณิตคือผลรวมของเวลารอหารด้วยจำนวนวันที่บันทึก ได้ 60 ÷ 5 = 12 นาที",
+    "notes": true,
+    "keep": [
+      {
+        "unit": 3,
+        "at": "l.4"
+      }
+    ],
+    "read_ranges": [
+      "l.1-3",
+      "l.5"
+    ],
+    "before": 1,
+    "build": 0,
+    "errors": [],
+    "validation": 0,
+    "problems": [],
+    "warnings": [],
+    "visible_unchanged": true,
+    "queue": {},
+    "still_10": true,
+    "correction": {
+      "build": 0,
+      "errors": [],
+      "validation": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "corrected_12": true
+  },
+  "wrong_level_number": {
+    "submitted": [
+      "ch-1",
+      "ch-2",
+      "ch-3",
+      "ch-4",
+      "cross"
+    ],
+    "submitted_level": 1,
+    "exit": 0,
+    "errors": [],
+    "status": "pending_approval",
+    "reported_level": 2,
+    "scope": "book",
+    "summary": {
+      "critical": 5,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": ""
+  },
+  "wrong_level_text": {
+    "submitted": [
+      "ch-1",
+      "ch-2",
+      "ch-3",
+      "ch-4",
+      "cross"
+    ],
+    "submitted_level": "1",
+    "exit": 0,
+    "errors": [],
+    "status": "clean",
+    "reported_level": 2,
+    "scope": "book",
+    "summary": {
+      "critical": 0,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": ""
+  },
+  "scope_chapter": {
+    "submitted": [
+      "ch-2"
+    ],
+    "submitted_level": 2,
+    "exit": 0,
+    "errors": [],
+    "status": "clean",
+    "reported_level": 2,
+    "scope": [
+      "2"
+    ],
+    "summary": {
+      "critical": 0,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": ""
+  },
+  "scope_with_cross": {
+    "submitted": [
+      "ch-2",
+      "cross"
+    ],
+    "submitted_level": 2,
+    "exit": 0,
+    "errors": [],
+    "status": "clean",
+    "reported_level": 2,
+    "scope": [
+      "2"
+    ],
+    "summary": {
+      "critical": 0,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": ""
+  },
+  "scope_cross": {
+    "submitted": [
+      "cross"
+    ],
+    "submitted_level": 2,
+    "exit": 0,
+    "errors": [],
+    "status": "clean",
+    "reported_level": 2,
+    "scope": [],
+    "summary": {
+      "critical": 0,
+      "major": 0,
+      "minor": 0
+    },
+    "stderr": "",
+    "scan": {
+      "latest": 5,
+      "next": 6,
+      "status": "clean",
+      "level": 2,
+      "open": 0,
+      "review_id": "26c40cf4feeb95b3322acffa",
+      "spot_checks": {
+        "2": 3,
+        "3": 3,
+        "4": 2,
+        "1": 2
+      },
+      "stale": false
+    }
+  },
+  "missing_brief": {
+    "original_keys": [
+      "book_title",
+      "chapter",
+      "draft",
+      "extractions",
+      "kit",
+      "language",
+      "level",
+      "units",
+      "write"
+    ],
+    "validation": 0,
+    "outcome": {
+      "submitted": [
+        "ch-1",
+        "ch-2",
+        "ch-3",
+        "ch-4",
+        "cross"
+      ],
+      "submitted_level": 2,
+      "exit": 0,
+      "errors": [],
+      "status": "clean",
+      "reported_level": 2,
+      "scope": "book",
+      "summary": {
+        "critical": 0,
+        "major": 0,
+        "minor": 0
+      },
+      "stderr": ""
+    }
+  },
+  "approval_control": {
+    "exit_without_hook": 1,
+    "errors": [
+      "audit.gate"
+    ],
+    "state": "pending_approval"
+  },
+  "merged_only_L1": {
+    "plan": 0,
+    "plan_errors": [],
+    "build": 0,
+    "errors": [],
+    "validation": 0,
+    "problems": [],
+    "warnings": [
+      "content.key_missing"
+    ]
+  },
+  "merged_only_L2": {
+    "plan": 0,
+    "plan_errors": [],
+    "build": 0,
+    "errors": [],
+    "validation": 0,
+    "problems": [],
+    "warnings": [
+      "content.key_missing"
+    ]
+  },
+  "repeated_refs": {
+    "plan": 0,
+    "plan_errors": [],
+    "build": 0,
+    "errors": [],
+    "validation": 0,
+    "problems": [],
+    "warnings": []
+  },
+  "empty_note": {
+    "stamp": 0,
+    "stamped": [
+      "ch4/4-normal.md"
+    ],
+    "stamp_errors": [],
+    "plan": 0,
+    "build": 0,
+    "errors": [],
+    "validation": 0,
+    "problems": [],
+    "warnings": []
+  },
+  "blank_svg": {
+    "build": 0,
+    "errors": [],
+    "validation": 0,
+    "problems": [],
+    "warnings": [],
+    "bbox": [
+      0,
+      0
+    ]
+  },
+  "two_tabs": {
+    "tab1": [
+      "#sec-2-1"
+    ],
+    "tab2": [
+      "#sec-4-1"
+    ],
+    "saved": [
+      "#sec-4-1"
+    ],
+    "missing": [
+      "#sec-2-1"
+    ]
+  }
+}

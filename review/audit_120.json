@@ -83,8 +83,7 @@
       "closed_prior": [],
       "findings": [
         "F1 critical coverage ch-2 — no audit part for ch-2 — the auditor for it did not report; this part was not audited"
-      ],
-      "confirmation": "A2-83e8f3ad"
+      ]
     },
     "approval_exit": 0,
     "recheck_without_chapter_part": {
@@ -139,43 +138,6 @@
       "exit": 1,
       "problems": [
         "book.page_missing",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
-        "link.file",
         "link.file"
       ],
       "warnings": []
@@ -260,6 +222,24 @@
     "notes_say_12": true,
     "published_says_10": true,
     "delta": {}
+  },
+  "thai_corrected": {
+    "build": 0,
+    "validation": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "published_says_12": true
+  },
+  "empty_figure": {
+    "build": 0,
+    "validation": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "empty_in_page": true
   },
   "direct_link": {
     "before": 0,

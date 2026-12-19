@@ -1,0 +1,254 @@
+{
+  "failed_stamp": {
+    "before": [
+      "ext:ch2/2.1-central.md#U1-U5"
+    ],
+    "rejected": 1,
+    "problems": [
+      "extraction.truncated"
+    ],
+    "plan_changed": false,
+    "after_failure": [
+      "ext:ch2/2.1-central.md#U1-U5"
+    ],
+    "restamp": 0,
+    "after_correction": [
+      "ext:ch2/2.1-central.md#U1-U5"
+    ],
+    "plan_exit": 0,
+    "remaining": [],
+    "replan": null
+  },
+  "lines": {
+    "lines": 3,
+    "spans": [
+      "l.0-999",
+      "s.8"
+    ],
+    "stamp": 1,
+    "problems": [
+      "extraction.locator_range",
+      "extraction.locator_missing"
+    ],
+    "warnings": [],
+    "queue": 1
+  },
+  "scope_without_expect": {
+    "exit": 1,
+    "codes": [
+      "audit.scope"
+    ],
+    "audit": null,
+    "report_created": false
+  },
+  "scope_with_expect": {
+    "exit": 0,
+    "codes": [],
+    "audit": {
+      "report": ".book-state/audits/audit-2.json",
+      "status": "pending_approval",
+      "level": 2,
+      "summary": {
+        "critical": 1,
+        "major": 0,
+        "minor": 0
+      },
+      "parts": [
+        "cross",
+        "ch-2"
+      ],
+      "carried": 0,
+      "closed_prior": [],
+      "findings": [
+        "F1 critical coverage ch-2 — no audit part for ch-2 — the auditor for it did not report; this part was not audited"
+      ]
+    },
+    "approval_exit": 0,
+    "recheck_without_chapter_part": {
+      "exit": 1,
+      "codes": [
+        "audit.evidence"
+      ],
+      "status": null
+    }
+  },
+  "valid_scope": {
+    "exit": 0,
+    "codes": [],
+    "audit": {
+      "report": ".book-state/audits/audit-3.json",
+      "status": "clean",
+      "level": 2,
+      "summary": {
+        "critical": 0,
+        "major": 0,
+        "minor": 0
+      },
+      "parts": [
+        "ch-2",
+        "cross"
+      ],
+      "carried": 0,
+      "closed_prior": [
+        "A2/F1"
+      ],
+      "findings": []
+    }
+  },
+  "published_page": {
+    "before": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "after": {
+      "exit": 1,
+      "problems": [
+        "book.modified"
+      ],
+      "warnings": []
+    },
+    "same_id": false,
+    "incorrect_visible": true,
+    "draft_changed": false,
+    "merged": {
+      "exit": 1,
+      "codes": [
+        "audit.stale"
+      ],
+      "audit": null
+    },
+    "review_id_withheld": true,
+    "repaired_by_rebuild": true
+  },
+  "missing_page": {
+    "same_id": false,
+    "validation": {
+      "exit": 1,
+      "problems": [
+        "book.modified",
+        "book.page_missing",
+        "link.file"
+      ],
+      "warnings": []
+    },
+    "merged": {
+      "exit": 1,
+      "codes": [
+        "audit.stale"
+      ],
+      "audit": null
+    }
+  },
+  "revision_only": {
+    "plan_exit": 0,
+    "assigned": {
+      "2": {
+        "mode": "delta",
+        "changed": [
+          "2.1"
+        ],
+        "added": [],
+        "removed": [],
+        "reordered": false
+      }
+    },
+    "before": 1,
+    "body_identical": true,
+    "after": 1,
+    "validation": {
+      "exit": 1,
+      "problems": [
+        "book.stale_page"
+      ],
+      "warnings": []
+    },
+    "new_text_in_page": false,
+    "delta": {
+      "2": {
+        "changed": [
+          "2.1"
+        ]
+      }
+    }
+  },
+  "thai_control": [
+    "PASS Thai source L1 / 4 units, 0 validation warnings, expected content, simulated audit",
+    "PASS Thai source L2 / 4 units, 0 validation warnings, expected content, simulated audit",
+    "PASS L2 to L1 reuses the original draft"
+  ],
+  "thai_revision_only": {
+    "stamp": 0,
+    "plan": 0,
+    "assigned": {
+      "1": {
+        "mode": "delta",
+        "changed": [
+          "1"
+        ],
+        "added": [],
+        "removed": [],
+        "reordered": false
+      }
+    },
+    "before": 1,
+    "body_identical": true,
+    "build": 1,
+    "validation": {
+      "exit": 1,
+      "problems": [
+        "book.stale_page"
+      ],
+      "warnings": []
+    },
+    "source_says_12": true,
+    "notes_say_12": true,
+    "published_says_10": true,
+    "delta": {
+      "1": {
+        "changed": [
+          "1"
+        ]
+      }
+    }
+  },
+  "thai_corrected": {
+    "build": 0,
+    "validation": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    },
+    "published_says_12": true
+  },
+  "empty_figure": {
+    "build": 1,
+    "errors": [
+      "supplement.figure_empty"
+    ],
+    "validation": {
+      "exit": 1,
+      "problems": [
+        "book.stale_page"
+      ],
+      "warnings": []
+    },
+    "empty_in_page": false
+  },
+  "direct_link": {
+    "before": 0,
+    "destination": "sec-2-3",
+    "read": []
+  },
+  "resume_after_removal": {
+    "previous": "ch-4.html#sec-4-2",
+    "after": "ch-1.html#sec-1",
+    "visible": false,
+    "target_present": true,
+    "validation": {
+      "exit": 0,
+      "problems": [],
+      "warnings": []
+    }
+  }
+}

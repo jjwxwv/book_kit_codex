@@ -57,6 +57,99 @@ STDOUT_LIST_LIMIT = 40
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 
 
+def drawable(tag, attrs):
+    """Reject empty primitives without requiring a two-dimensional bounding box for lines."""
+    def value(key):
+        return (attrs.get(key) or "").strip()
+
+    def positive(key):
+        number = re.fullmatch(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?)(?:%|px|em|rem|pt|cm|mm|in)?", value(key))
+        return bool(number and float(number[1]) > 0)
+
+    if tag == "path":
+        d = value("d")
+        if not re.match(r"[Mm]", d):
+            return False
+        # A moveto alone draws nothing. Extra pairs following M are implicit lineto commands.
+        return bool(re.search(r"[LlHhVvCcSsQqTtAa]\s*[-+.\d]", d) or
+                    len(re.findall(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?", re.split("[A-DF-Za-df-z]", d[1:], maxsplit=1)[0])) >= 4)
+    if tag == "line":
+        return any((value(c+"1") or "0") != (value(c+"2") or "0") for c in "xy")
+    if tag in ("rect", "ellipse"):
+        return all(positive(k) for k in (("width", "height") if tag == "rect" else ("rx", "ry")))
+    if tag == "circle":
+        return positive("r")
+    if tag in ("polygon", "polyline"):
+        coords = re.split(r"[\s,]+", value("points"))
+        return len(coords) >= 4 and len(coords) % 2 == 0 and len(set(zip(coords[::2], coords[1::2]))) > 1
+    return False
+
+
+class FigureSVG:
+    """Track visible primitives and local references. Definitions alone draw nothing."""
+    definitions = {"defs", "symbol", "clippath", "mask", "marker", "pattern", "filter",
+                   "lineargradient", "radialgradient", "metadata", "title", "desc"}
+
+    def __init__(self):
+        self.stack = []
+        self.ids = {}
+        self.roots = []
+
+    def start(self, tag, attrs):
+        # Check presentation attributes and local declarations without executing SVG.
+        props = dict(attrs)
+        for declaration in (attrs.get("style") or "").split(";"):
+            key, _, value = declaration.partition(":")
+            if key.strip():
+                props[key.strip().lower()] = value
+        def css(key):
+            return (props.get(key) or "").lower().replace("!important", "").strip()
+        hidden = ("hidden" in attrs or css("display") == "none"
+                  or css("visibility") in {"hidden", "collapse"}
+                  or bool(re.fullmatch(r"[+-]?(?:0+\.?0*|\.0+)%?", css("opacity"))))
+        node = {"tag": tag, "shape": drawable(tag, attrs), "children": [], "hidden": hidden}
+        if tag == "use":
+            node["ref"] = (attrs.get("href") or attrs.get("xlink:href") or "").strip()
+        if attrs.get("id"):
+            self.ids[attrs["id"]] = node
+        if self.stack:
+            self.stack[-1]["children"].append(node)
+        else:
+            self.roots.append(node)
+        self.stack.append(node)
+
+    def end(self, tag):
+        if self.stack and self.stack[-1]["tag"] == tag:
+            self.stack.pop()
+
+    def text(self):
+        if self.stack and self.stack[-1]["tag"] in ("text", "tspan", "textpath"):
+            self.stack[-1]["shape"] = True
+
+    def draws(self):
+        # Iterative traversal handles forward references and cycles.
+        todo = [(node, False) for node in self.roots]
+        visited = set()
+        while todo:
+            node, referenced = todo.pop()
+            if node["hidden"]:
+                continue
+            if node["tag"] in self.definitions and not (referenced and node["tag"] == "symbol"):
+                continue
+            if id(node) in visited:
+                continue
+            visited.add(id(node))
+            if node["shape"]:
+                return True
+            if node["tag"] == "use":
+                ref = node["ref"]
+                if ref.startswith("#") and ref[1:] in self.ids:
+                    todo.append((self.ids[ref[1:]], True))
+            else:
+                todo.extend((child, False) for child in node["children"])
+        return False
+
+
 class PageScan(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -65,8 +158,13 @@ class PageScan(HTMLParser):
         self.lang = None
         self.has_title = False
         self.toc_hrefs = set()
+        self.toc_order = []
         self.html_attrs = {}
         self.meta = {}                 # <meta name=...> -> content
+        self.figures = {}
+        self._fig = None
+        self._content_stack = []       # (tag, nearest supplement index, hidden)
+        self.supp_text = []            # separate evidence for every occurrence
         self.supplements = []          # data-supplement values
         self.supp_section = {}         # supplement id -> section it sits in
         self.callouts = set()          # callout types present inside <main>
@@ -127,6 +225,28 @@ class PageScan(HTMLParser):
             if "data-supplement" in a:
                 self.supplements.append(a.get("data-supplement") or "")
                 self.supp_section[a.get("data-supplement") or ""] = self._cur_sec
+                self.supp_text.append(False)
+            if tag not in VOID_TAGS:
+                _, index, hidden = self._content_stack[-1] if self._content_stack else (None, None, False)
+                if "data-supplement" in a:
+                    index = len(self.supplements) - 1
+                hidden = hidden or "hidden" in a or tag in {"style", "script", "template", "title", "desc"}
+                self._content_stack.append((tag, index, hidden))
+            if tag == "figure":
+                self._fig = {"visual": False, "caption": False, "description": False, "inside": set(), "svg": FigureSVG()}
+                self.figures[a.get("data-supplement")] = self._fig
+            if self._fig is not None:
+                fig = self._fig
+                if tag == "svg":
+                    fig["inside"].add("svg")
+                    fig["description"] |= bool((a.get("aria-label") or "").strip())
+                if tag == "pre" and "mermaid" in classes:
+                    fig["inside"].add("pre")
+                    fig["description"] |= bool((a.get("aria-label") or "").strip())
+                if tag in ("title", "desc", "text", "figcaption"):
+                    fig["inside"].add(tag)
+                if tag == "svg" or fig["svg"].stack:
+                    fig["svg"].start(tag, a)
             if "callout" in classes:
                 self.callouts.update(c for c in classes if c != "callout")
             if tag == "div":
@@ -150,12 +270,28 @@ class PageScan(HTMLParser):
         if self._toc_stack is not None:
             if tag == "a" and "href" in a:
                 self.toc_hrefs.add(a["href"])
+                target = re.search(r"#sec-(\d+(?:-\d+)*)$", a["href"] or "")
+                if target:
+                    self.toc_order.append(target[1].replace("-", "."))
             if tag not in VOID_TAGS:
                 self._toc_stack.append(tag)
         if tag == "a" and "href" in a:
             self.hrefs.append(a["href"])
 
     def handle_data(self, data):
+        if self._content_stack:
+            _, index, hidden = self._content_stack[-1]
+            if index is not None and not hidden and re.search(r"[^\s\u200b-\u200f\ufeff\u00ad]", data):
+                self.supp_text[index] = True
+        if self._fig is not None and data.strip():
+            inside = self._fig["inside"]
+            if "figcaption" in inside:
+                self._fig["caption"] = True
+            if "svg" in inside and inside.intersection(("desc", "title")):
+                self._fig["description"] = True
+            self._fig["svg"].text()
+            if "pre" in inside:
+                self._fig["visual"] = True
         if self._p is not None:
             self._p.append(data)
         if self._main:
@@ -173,6 +309,17 @@ class PageScan(HTMLParser):
                 self._pending_term = None
 
     def handle_endtag(self, tag):
+        if self._content_stack and tag not in VOID_TAGS:
+            for i in range(len(self._content_stack) - 1, -1, -1):
+                if self._content_stack[i][0] == tag:
+                    del self._content_stack[i:]
+                    break
+        if self._fig is not None:
+            self._fig["inside"].discard(tag)
+            self._fig["svg"].end(tag)
+            if tag == "figure":
+                self._fig["visual"] |= self._fig.pop("svg").draws()
+                self._fig = None
         if tag == "p":
             self._close_p()
         if self._main:
@@ -251,7 +398,7 @@ def run(root, templates, *, candidate=None, inputs=None):
                                   "to the generic {{UPPERCASE}} pattern")
     raw, cfg_error = kitlib.load_config(root)
     if cfg_error:
-        warn("config.unreadable", cfg_error + "; using defaults")
+        return [kitlib.config_problem(cfg_error)], warnings, stats
     cfg, issues = kitlib.effective_config(raw)
     for i in issues:
         (problems if i["fatal"] else warnings).append({"code": i["code"], "detail": i["detail"]})
@@ -320,7 +467,7 @@ def run(root, templates, *, candidate=None, inputs=None):
     chapters = {ch["id"]: ch for ch in plan["chapters"] if ch["id"] in pages}
 
     # 4) pages, anchors, markers, links, TOC
-    scans, texts = {}, {}
+    scans = {}
     if pages:
         for cid, page in pages.items():
             full = os.path.join(book, page)
@@ -371,6 +518,8 @@ def run(root, templates, *, candidate=None, inputs=None):
             ps = scans.get(page)
             if not ps:
                 continue
+            if ps.toc_order != list(sections):
+                fail("toc.order", f"{page}: TOC section sequence differs from the plan")
             for sid, meta in sections.items():
                 frag = "#" + kitlib.anchor(sid)
                 if meta["page"] + frag in ps.toc_hrefs or (page == meta["page"] and frag in ps.toc_hrefs):
@@ -416,7 +565,7 @@ def run(root, templates, *, candidate=None, inputs=None):
                 if ps.meta.get("book-kit:draft-sha") != di["sha"]:
                     fail("book.stale_page", f"{page}: {rel} changed after the page was built — run build_book.py")
                 entry = ledger_inputs.get(cid)
-                if kitlib.rewrite_pending(briefed_inputs.get(cid), di["sha"]):
+                if kitlib.rewrite_pending(briefed_inputs.get(cid), di):
                     fail("draft.stale", f"{rel}: a rewrite was requested (--rewrite) and this chapter has not been "
                                         "written again — run sync_state.py --plan and write the chapters it lists "
                                         "(chapter-writer, mode full)")
@@ -493,7 +642,7 @@ def run(root, templates, *, candidate=None, inputs=None):
             # content: a section that covers units must hold them — the ledger alone cannot tell
             thin = []
             for sid in seen_order:
-                taught = sum(1 for _, _, st in by_section.get(sid, []) if st == "represented")
+                taught = sum(1 for _, _, st in by_section.get(sid, []) if st in ("represented", "merged"))
                 have = ps.sec_chars.get(sid, 0)
                 if taught and have < SECTION_EMPTY:
                     fail("draft.section_empty", f"{page}: section {sid} covers {taught} unit(s) but has no content of "
@@ -518,6 +667,19 @@ def run(root, templates, *, candidate=None, inputs=None):
             for spid in sorted(x for x in found if ps.supplements.count(x) > 1):
                 warn("supplement.misplaced", f"{page}: supplement {spid} is marked {ps.supplements.count(spid)} times "
                                              "(data-supplement) — one element per planned supplement")
+            expected_figures = {sp["id"] for sec in chapters[cid]["sections"]
+                                for sp in sec["supplements"] if sp["type"] == "figure"}
+            for spid, has_text in zip(ps.supplements, ps.supp_text):
+                if spid in planned and spid not in expected_figures and not has_text:
+                    fail("supplement.text_empty", f"{page}: {spid} needs readable text inside its own element")
+            for spid in sorted(found & expected_figures):
+                fig = ps.figures.get(spid, {})
+                if not fig.get("visual"):
+                    fail("supplement.figure_empty", f"{page}: {spid} needs a nonempty SVG or Mermaid diagram in its figure")
+                if not fig.get("caption"):
+                    warn("supplement.caption", f"{page}: {spid} needs a visible caption")
+                if not fig.get("description"):
+                    warn("supplement.description", f"{page}: {spid} needs an accessible diagram description")
             for spid in sorted(found & set(planned)):
                 at, want = ps.supp_section.get(spid), planned[spid]
                 if at and at != want and not at.startswith(want + ".") and want != cid:
@@ -600,6 +762,10 @@ def run(root, templates, *, candidate=None, inputs=None):
                                         f"(WCAG AA needs {f['min']})")
     except (OSError, ValueError, KeyError, TypeError) as e:
         warn("templates.palettes", f"palettes.json not usable in {templates} ({e}) — colours were not checked")
+    if candidate is None:
+        problems.extend(kitlib.publication_errors(root, level))
+        if not problems:
+            problems.extend(kitlib.review_slice_errors(root))
     return problems, warnings, stats
 
 
@@ -638,7 +804,8 @@ def main():
     args = ap.parse_args()
     root = kitlib.resolve_root(args.root)
     kitlib.require_book_project(root)
-    kitlib.migrate_layout(root)
+    if not kitlib.load_config(root)[1]:
+        kitlib.migrate_layout(root)
     templates = kitlib.resolve_templates(root, args.templates)
     try:
         problems, warnings, stats = run(root, templates)
