@@ -206,7 +206,7 @@ def t_build_level2():
     s = scan(root)
     check("scan: diff + config + level blocks", s["summary"]["added"] == 6 and s["config"]["level"] == 2
           and s["config"]["level_name"] == "study" and s["level"]["write_full"] == []
-          and s["level"]["write_delta"] == {} and s["kit"].startswith("2.0.0"), s)
+          and s["level"]["write_delta"] == {} and s["kit"] == "2.1.0", s)
     check("scan: nothing has to be read when every source has a current extraction (resume without re-reading)",
           s["extract"] == [] and "state" not in s and "stamp" not in s, s.get("extract"))
     rc, b = build(root)
@@ -230,7 +230,7 @@ def t_build_level2():
           and 'class="toc-ch collapsed" data-id="3"' in ch2)
     check("index: agenda lists every section with depth classes", idx.count('class="agenda-ch"') == 4
           and 'class="d4"><a href="ch-2.html#sec-2-2-2-1"' in idx)
-    check("index: no draft-sha meta, level label on the cover", "book-kit:draft-sha" not in idx and "ฉบับเรียบเรียงใหม่" in idx)
+    check("index: no draft-sha meta, level label on the cover", "book-kit:draft-sha" not in idx and "เรียนตั้งแต่พื้นฐาน" in idx)
     data = book_data(root)
     check("book-data: sections, palettes, UI strings and an (empty) id history", len(data["sections"]) == 12
           and len(data["palettes"]) == 4 and data["level"] == 2 and "read_label" in data["t"] and data["slug"]
@@ -708,7 +708,8 @@ def t_stale():
     rc, v = validate(root)
     check("stale: a changed unit marks exactly the section that covers it", s["level"]["write_delta"] == {"3": {"changed": ["3.2"]}}
           and s["level"]["current"] == ["1", "2", "4"], s["level"])
-    check("stale: validation blocks until the chapter is rewritten", rc == 1 and codes(v) == ["draft.stale"], codes(v))
+    check("stale: validation flags the outdated brief and draft",
+          rc == 1 and sorted(codes(v)) == ["audit.slice", "draft.stale"], codes(v))
     rc, p = sync(root, "--plan")
     sl = json.loads(read(os.path.join(root, ".book-state", "plan", "slices", "ch-3.json")))
     check("plan step: prints the write list and puts it into the chapter's slice", p["write"] == {"3": {"mode": "delta", "changed": ["3.2"], "added": [], "removed": [], "reordered": False}}
@@ -2126,7 +2127,7 @@ def t_static_contract():
     manifest = json.loads((home / ".codex-plugin/plugin.json").read_text("utf8"))
     import kitlib
     check("Codex: local marketplace -> manifest -> skill", (Path(REPO) / entry["source"]["path"]).resolve() == home
-          and manifest["name"] == entry["name"] == "book-kit" and manifest["version"] == kitlib.KIT_VERSION == "2.0.0"
+          and manifest["name"] == entry["name"] == "book-kit" and manifest["version"] == kitlib.KIT_VERSION == "2.1.0"
           and (home / manifest["skills"] / "book-kit/SKILL.md").is_file())
     skill = Path(SKILL)
     prompts = [skill / "SKILL.md", *sorted((skill / "references").glob("*.md"))]
@@ -2922,6 +2923,7 @@ def t_round_three():
     root = ready("missing-cross")
     submit(root, 1, "ch-2")
     assert sync(root, *merge, "cross")[0] == 0
+    check("T5: a missing cross pass is not counted", scan(root)["audit"]["cross_checked"] is False)
     user_decision(root, "แก้ A1-B1 F1")
     assert sync(root, *approval)[0] == 0
     submit(root, 1, "recheck", batch="A1-B1", results=fixed,
@@ -2929,6 +2931,7 @@ def t_round_three():
                                             snapshot=scan(root)["audit_snapshot"], findings=[])})
     rc, y = sync(root, "--merge-audit", "--audit", "1")
     check("S3: an actual matching cross pass can close the missing part", rc == 0 and y["audit"]["status"] == "applied", y)
+    check("T5: a replacement cross pass counts after verification", scan(root)["audit"]["cross_checked"] is True)
 
     root = ready("slice")
     submit(root, 1, "ch-2")
@@ -2994,7 +2997,270 @@ def t_round_three():
     check("S6: intact assets validate", validate(root)[0] == 0)
 
 
+def t_210():
+    from pathlib import Path
+    root = project("210-paths")
+    paths = {
+        "วิชาสถิติ/Unit 02/Section 2.2/Chapter2.2.01.md": ("2", "2.2.1"),
+        "Section 3.2.4.md": ("3", "3.2.4"),
+        "หน่วยที่ ๔/หัวข้อ ๒/หัวข้อ ๓/notes.md": ("4", "4.2.3"),
+        "Chapter 5/Section 1/Section 2/notes.md": ("5", "5.1.2"),
+        "ch6/99 handout.md": ("6", None),
+        "misc/unlabelled.md": (None, None),
+    }
+    for path in paths:
+        write(Path(root, "sources", path), path)
+    status = scan(root)
+    actual = {x["path"][8:]: (x["chapter"], x.get("section_hint")) for x in status["extract"]}
+    check("2.1: nested headings, local section labels, Thai digits and unnumbered lessons",
+          actual == paths and status["unnumbered"]["files"] == ["sources/misc/unlabelled.md"], actual)
+
+    root = project("210-move")
+    build(root)
+    target = Path(root, "sources/course/Unit 5/Section 5.1/notes.md")
+    target.parent.mkdir(parents=True)
+    Path(root, "sources/ch4/4 normal.md").rename(target)
+    status = scan(root)
+    check("2.1: a moved lesson tree reuses evidence and follows its new chapter",
+          status["state"].get("renumber") == {"4": "5"} and not status["extract"]
+          and sync(root, "--sources")[0] == 0 and sync(root, "--plan")[1]["write"] == {}
+          and build(root)[0] == 0 and validate(root)[0] == 0 and Path(page(root, "ch-5.html")).exists(), status)
+
+    root = project("210-legacy")
+    src = Path(root, "sources/course/Section 7/notes.md")
+    src.parent.mkdir(parents=True)
+    Path(root, "sources/ch4/4 normal.md").rename(src)
+    old = Path(extraction(root, "ch4/4-normal.md"))
+    note = Path(extraction(root, "misc/notes.md"))
+    write(note, read(old).replace("sources/ch4/4 normal.md", "sources/course/Section 7/notes.md"))
+    old.unlink()
+    edit(plan_path(root), "ch4/4-normal.md", "misc/notes.md", count=2)
+    rc, result = sync(root, "--plan")
+    check("2.1: a newly recognised path alone cannot renumber an existing book",
+          rc == 0 and "4" in scan(root)["chapters"] and build(root)[0] == 0, result)
+
+    goals = []
+    for level in (1, 2):
+        root = project(f"210-level{level}", level)
+        path = draft(root, "2", level)
+        text = read(path)
+        i = text.index('id="sec-2-2-1"')
+        write(path, text[:i] + text[i:].replace('class="callout example"', 'class="callout note"', 1))
+        rc, result = build(root)
+        check(f"2.1: L{level} builds with an unmarked illustration", rc == 0, result)
+        status = scan(root)
+        brief = Path(root, ".book-state/plan/slices/ch-2.json")
+        goal = json.loads(read(brief))["reader_goal"]
+        goals.append(goal)
+        check(f"2.1: L{level} writer and auditor see the goal selected in status",
+              status["config"]["reader_goal"] == goal and bool(goal))
+        rc, report = validate(root)
+        checks = [w["detail"] for w in report["warnings"] if w["code"] == "level.example_check"]
+        check(f"2.1: L{level} only beginner procedures need a worked-example check",
+              rc == 0 and (any("2.2.1" in c for c in checks) if level == 2 else not checks), checks)
+    check("2.1: changing level changes reader goal", goals[0] != goals[1])
+    review = project("210-recall", 1)
+    edit(draft(review, "2", 1), ' <a href="#sec-2-2-1">2.2.1</a>', "")
+    build(review)
+    rc, report = validate(review)
+    links = [w["detail"] for w in report["warnings"] if w["code"] == "level.recall_link"]
+    check("2.1: review identifies a missing answer link by chapter and question",
+          rc == 0 and len(links) == 1 and "ch-2.html" in links[0] and "question(s) 2." in links[0], links)
+    before = brief.read_bytes()
+    p = run("read_units.py", "--sections", "2.1", "2.2.1", root=root)
+    data = J(p)
+    check("2.1: bounded reading includes merged evidence and excludes siblings",
+          p.returncode == 0 and list(data) == ["2.1", "2.2.1"] and len(data["2.1"]) == 6
+          and "ext:ch2/2.3-review.md#U1" in data["2.1"]
+          and list(data["2.2.1"]) == [f"ext:ch2/2.2-dispersion.md#U{i}" for i in range(3, 7)]
+          and "quartile" in data["2.2.1"]["ext:ch2/2.2-dispersion.md#U3"] and brief.read_bytes() == before, data)
+    check("2.1: out-of-slice requests return no partial evidence",
+          all(r.returncode == 2 and not r.stdout for r in
+              (run("read_units.py", "--sections", "2.1", sid, root=root) for sid in ("2.9", "3.1"))))
+    edit(brief, "ext:ch2/2.1-central.md#U1\"", "ext:../README.md#U1\"")
+    p = run("read_units.py", "--sections", "2.1", root=root)
+    check("2.1: evidence must stay in extractions", p.returncode == 2 and "Invalid extraction path" in p.stderr, p.stderr)
+
+
+def t_210_review():
+    """Reproductions from REVIEW-2.1.0.md in isolated projects."""
+    from pathlib import Path
+
+    def move(root):
+        for cid in (4, 3):
+            source = next(Path(root, f"sources/ch{cid}").glob("*.md"))
+            dest = Path(root, f"sources/ch{cid+1}/{cid+1} " + source.name.split(" ", 1)[1])
+            dest.parent.mkdir(exist_ok=True)
+            source.rename(dest)
+        assert sync(root, "--sources")[0] == 0 and sync(root, "--plan")[0] == 0
+
+    def part(root, number, label, **kwargs):
+        body = dict(mode=label, level=2, findings=[])
+        if label.startswith("ch-"):
+            body.update(mode="chapter", chapter=label[3:])
+        body.update(kwargs)
+        path = Path(root, f".book-state/audits/audit-{number}.part-{label}.json")
+        write(path, json.dumps(body))
+        return path
+
+    def insert(root, sid, message):
+        path = draft(root, sid.split(".")[0])
+        heading = re.search(fr'id="sec-{sid.replace(".", "-")}".*?</h2>', read(path)).group()
+        edit(path, heading, heading + f"\n<p>{message}</p>")
+
+    def bump_only(root, cid):
+        # Unlike touch_draft, make no attestation about unchanged sections.
+        path = draft(root, cid)
+        text = re.sub(r'(level="2")(?: rev="(\d+)")? -->',
+                      lambda m: f'{m[1]} rev="{int(m[2] or 0) + 1}" -->', read(path), count=1)
+        write(path, text)
+
+    root = project("210-scope")
+    set_config(root, raw={"audit": {"max_source_spot_checks": 0}})
+    assert build(root)[0] == 0
+    finding = dict(type="clarity", severity="major", location="ch-4.html#sec-4-1", description="Clarify 4.1")
+    part(root, 1, "ch-4", findings=[finding])
+    assert sync(root, "--merge-audit", "--mode", "scope", "--expect", "4")[0] == 0
+    status = scan(root)["audit"]
+    check("T5: scope identifies the only chapter reviewed and no cross pass",
+          status["scope"] == ["4"] and status["mode"] == "scope" and not status["cross_checked"])
+    move(root)
+    assert build(root)[0] == 0
+    for label in ("ch-1", "ch-2", "ch-4", "ch-5", "cross"):
+        part(root, 2, label)
+    assert sync(root, "--merge-audit", "--mode", "full")[0] == 0
+    status = scan(root)["audit"]
+    report = Path(root, ".book-state/audits/audit-2.json")
+    item = json.loads(read(report))["findings"][0]
+    check("T5: status distinguishes full inspection with cross pass",
+          status["scope"] == "book" and status["mode"] == "full" and status["cross_checked"])
+    check("T1: location and owner move together", item["part"] == "ch-5"
+          and item["location"] == "ch-5.html#sec-5-1" and status["prior"]["parts"] == {"ch-5": ["F1"]})
+    user_decision(root, "แก้ A2-B1 F1")
+    assert sync(root, "--set-audit", "approved", "--audit", "2", "--confirm", "A2-B1", "--findings", "F1")[0] == 0
+    for sid in ("4.2", "5.2"):
+        path = Path(draft(root, sid[0]))
+        original = path.read_bytes()
+        insert(root, sid, "outside approval")
+        bump_only(root, sid[0])
+        check("T1: approved 5.1 excludes " + sid, "audit.stale" in codes(build(root)[1], "errors")
+              and "outside approval" not in read(page(root, f"ch-{sid[0]}.html")))
+        path.write_bytes(original)
+    insert(root, "5.1", "inside approval")
+    bump_only(root, "5")
+    check("T1: approved 5.1 publishes", build(root)[0] == 0 and "inside approval" in read(page(root, "ch-5.html")))
+    before = report.read_bytes()
+    path = part(root, 2, "recheck", batch="A2-B1", results=[dict(id="F1", resolution="fixed")],
+                sourceReads=[dict(file="sources/ch5/5 normal.md", loc=f"l.{i}") for i in range(1, 5)])
+    check("T6: extra reads leave the active batch and part intact",
+          "audit.budget" in codes(sync(root, "--merge-audit")[1]) and path.exists() and report.read_bytes() == before)
+    check("T6: an evidence-only recheck closes the approved finding", recheck(root, 2, "fixed")[1]["audit"]["status"] == "applied")
+    for loc in ("ch-5.html#sec-5-1", "ch-4.html#sec-5-1", "ch-4.html#sec-4-9", "ch-4.html#sec4-1"):
+        part(root, 3, "ch-4", findings=[dict(finding, location=loc)])
+        check("T1: refuse inconsistent finding " + loc, "audit.scope" in codes(sync(root, "--merge-audit")[1]))
+
+    root = project("210-missing-part")
+    assert build(root)[0] == 0
+    part(root, 1, "cross")
+    assert sync(root, "--merge-audit", "--mode", "scope", "--expect", "4", "cross")[0] == 0
+    move(root)
+    item = json.loads(read(Path(root, ".book-state/audits/audit-1.json")))["findings"][0]
+    check("T1: a missing inspection follows its chapter", item["part"] == item["requires_part"] == "ch-5", item)
+
+    root = project("210-old-rewrite")
+    assert build(root)[0] == sync(root, "--plan", "--rewrite")[0] == 0
+    ledger = Path(root, ".book-state/drafts/L2/inputs.json")
+    data = json.loads(read(ledger))
+    data["briefed"]["3"]["required"] = {}
+    write(ledger, json.dumps(data))
+    bump_only(root, "3")
+    check("T3: resume older rewrite assignments without accepting a revision alone",
+          "3" in scan(root)["level"]["write_full"] and sync(root, "--plan")[0] == 0
+          and set(json.loads(read(ledger))["briefed"]["3"]["required"]) == {"3.1", "3.2", "3.3"})
+
+    for case in ("T2", "T3", "T4"):
+        root = project("210-" + case)
+        touch_draft(root, "3")
+        assert build(root)[0] == 0
+        src = Path(root, "sources/ch3/3 probability.md")
+        ext = "ch3/3-probability.md"
+        labels = {1: "สุ่มหมายเลขบัตร", 5: "เลือกชมรม"}
+        for n, label in labels.items():
+            edit(src, f"- point {n} of", f"- point {n} {label} of")
+        reextract(root, ext, [labels.get(i, i) for i in range(1, 13)])
+        assert sync(root, "--stamp")[0] == 0
+        assert sync(root, "--plan", *(["--rewrite"] if case == "T3" else []))[0] == 0
+        insert(root, "3.1", labels[1])
+        if case == "T2":
+            move(root)
+        elif case == "T3":
+            for c in ("1", "2", "4"):
+                touch_draft(root, c)
+        cid = "4" if case == "T2" else "3"
+        if case == "T4":
+            insert(root, "3.2", labels[5])
+        bump_only(root, cid)
+        if case == "T4":
+            status = scan(root)
+            check("T4: resume flags changed content even without writing assignments",
+                  status["render"]["required"] and status["render"]["review_chapters"] == ["3"]
+                  and sync(root, "--plan")[1]["write"] == {} and build(root)[0] == 0 and not scan(root).get("render"))
+        else:
+            check(case + ": revision alone cannot complete untouched sections",
+                  cid not in scan(root)["level"]["current"] and "draft.stale" in codes(build(root)[1], "errors"))
+            assert sync(root, "--plan")[0] == 0
+            insert(root, cid + ".2", labels[5])
+            if case == "T3":
+                edit(draft(root, cid), 'rev="2" -->', 'rev="2" -->\n<!-- book-kit:reviewed rev="2" sections="3.3" -->')
+            check(case + ": preserve completed edits and accept the remaining work",
+                  build(root)[0] == 0 and validate(root)[0] == 0
+                  and all(t in read(page(root, f"ch-{cid}.html")) for t in labels.values()))
+
+    root = project("210-year")
+    assert build(root)[0] == 0
+    src = Path(root, "sources/ch4/4 normal.md")
+    for dest in ("course/2026/Unit 4/4 normal.md", "course/Unit 7/Section 7.2/7.3.1.md"):
+        target = Path(root, "sources", dest)
+        target.parent.mkdir(parents=True)
+        src.rename(target)
+        src = target
+        status = scan(root)
+        check("U1: preserve chapter on move to " + dest, "renumber" not in status["state"]
+              and bool(status.get("numbering_conflicts")) == ("7.3" in dest)
+              and sync(root, "--sources")[0] == sync(root, "--plan")[0] == 0 and scan(root)["chapters"][-1] == "4")
+
+    root = project("210-evidence")
+    assert build(root)[0] == sync(root, "--plan")[0] == 0
+    ext = "ch2/2.2-dispersion.md"
+    src = Path(root, "sources/ch2/2.2 dispersion.md")
+    def units():
+        return run("read_units.py", "--sections", "2.1", "2.2.1", root=root)
+    def refused():
+        result = units()
+        return result.returncode == 2 and not result.stdout and "--plan" in result.stderr
+    edit(extraction(root, ext), "- teaches: point 4", "- teaches: modified")
+    check("U2: reject a modified extraction without releasing earlier results", refused())
+    edit(extraction(root, ext), "- teaches: modified", "- teaches: point 4")
+    write(src, read(src) + "- new unit\n")
+    check("U2: reject a changed source before extraction", refused())
+    reextract(root, ext, ["inserted", *range(1, 11)])
+    assert sync(root, "--stamp")[0] == 0
+    check("U2: reject old slice after stamp repoints unit numbers", refused())
+    plan = load_plan(root)
+    section(plan, "2.2")["covers"] = [f"ext:{ext}#U1-U3"]
+    save_plan(root, plan)
+    assert sync(root, "--plan")[0] == 0
+    check("U2: refreshed slice returns exactly U4-U7", list(J(units())["2.2.1"]) == [f"ext:{ext}#U{i}" for i in range(4, 8)])
+
+    root = project("210-answer", 1)
+    edit(draft(root, "2", 1), '<a href="#sec-2-2-1">2.2.1</a>', '<a href="#sec-2-3"><em>2.2.1</em></a>')
+    assert build(root)[0] == 0
+    check("U3: recall label must agree with a valid destination", "level.recall_link" in codes(validate(root)[1], "warnings"))
+
+
 def main():
+    t_210_review()
+    t_210()
     t_guards()
     t_init()
     t_build_level2()

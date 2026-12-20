@@ -21,7 +21,7 @@ for stream in (sys.stdout, sys.stderr):
     if hasattr(stream, "reconfigure"):
         stream.reconfigure(encoding="utf-8")
 
-KIT_VERSION = "2.0.0"
+KIT_VERSION = "2.1.0"
 TEMPLATE_CONTRACT = "11"
 # Version of the .pptx/.docx pre-extractor. 2 = equations, SmartArt text, shapes wrapped in
 # mc:AlternateContent, text boxes, chart data and line breaks are kept (v11.0 dropped them).
@@ -35,9 +35,11 @@ RECOVERED_SINCE = {2: ("equations", "smartart", "wrapped", "textboxes", "charts"
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_TEMPLATES = os.path.join(PLUGIN_ROOT, "templates")
 
-# Summary levels (requirement v2-3 #2). The level changes the density of the explanation only —
-# never the plan, the coverage or the supplement list.
-LEVELS = {1: {"key": "review"}, 2: {"key": "study"}}
+# Both editions share the plan, coverage and supplements. The teaching goal follows the level.
+LEVELS = {
+    1: {"key": "review", "goal": "Prior study. Review and apply each exam concept without reopening the sources."},
+    2: {"key": "study", "goal": "No prior subject knowledge. Build intuition, explain each step and interpret the result."},
+}
 DEFAULT_LEVEL = 2
 LEGACY_DRAFT_LEVEL = 2          # drafts written before v11 carry no stamp; v10 wrote level 2
 DRAFT_STAMP_RE = re.compile(r'<!--\s*book-kit:draft\s+chapter="([^"]*)"\s+level="(\d+)"(?:\s+rev="(\d+)")?\s*-->')
@@ -126,20 +128,51 @@ def walk_sources(root):
     return sources, unsupported
 
 
-_CHAPTER_KEY_RE = re.compile(r"^(?:chapter|ch|week|lecture|lec|unit|บทที่|บท)?[\s._-]*0*(\d+)", re.I)
+_LESSON_RE = re.compile(
+    r"^(chapter|ch|week|lecture|lec|unit|section|sec|(?:บท|หน่วย|หัวข้อ|ตอน)(?:ที่)?)?"
+    r"[\s._-]*(\d+(?:\.\d+)*)", re.I)
 
 
-def source_chapter(rel):
-    """Chapter number a source path announces: its first folder under sources/ ("ch3 - x",
-    "03 x", "3"), or the file's own numeric prefix when it sits directly in sources/."""
+def lesson_path(rel):
+    """Return (deepest compatible prefix, ambiguity). Never infer a move from conflicting numbers."""
     parts = rel.replace("\\", "/").split("/")
     if parts and parts[0] == "sources":
         parts = parts[1:]
     if not parts:
-        return None
-    head = parts[0] if len(parts) > 1 else os.path.splitext(parts[0])[0]
-    m = _CHAPTER_KEY_RE.match(head.strip())
-    return m.group(1) if m else None
+        return None, None
+    parts[-1] = os.path.splitext(parts[-1])[0]
+    numbers = []
+    for i, part in enumerate(parts):
+        m = _LESSON_RE.match(part.strip())
+        if not m:
+            continue
+        label, number = m.groups()
+        digits = "".join(str(unicodedata.decimal(c)) if c != "." else c for c in number)
+        number = ".".join(n.lstrip("0") or "0" for n in digits.split("."))
+        numbers.append(((label or "").lower(), number, i))
+    lesson = None
+    for label, number, i in numbers:
+        # A course-year wrapper has lower priority than a labelled lesson inside it.
+        if (not label and i < len(parts) - 1 and re.fullmatch(r"(?:19|20|25|26)\d\d", number)
+                and any(tag and pos > i for tag, _, pos in numbers)):
+            continue
+        if lesson is None or number.startswith(lesson + "."):
+            lesson = number
+        elif "." not in number and label in (
+                "unit", "section", "sec", "หน่วย", "หน่วยที่", "หัวข้อ", "หัวข้อที่", "ตอน", "ตอนที่"):
+            lesson += "." + number
+        elif number != lesson and ("." in number or label or i < len(parts) - 1):
+            return lesson, f"Conflicting lesson numbers {lesson} and {number}. Check the lesson headings before moving."
+    return lesson, None
+
+
+def source_lesson(rel):
+    return lesson_path(rel)[0]
+
+
+def source_chapter(rel):
+    lesson = source_lesson(rel)
+    return lesson.split(".", 1)[0] if lesson else None
 
 
 def pdf_page_count(path):
@@ -1070,6 +1103,30 @@ def draft_info(path):
     return info
 
 
+def edited_drafts(root, level):
+    """Chapters whose draft no longer is the file its page was built from. Nothing may edit a draft
+    while an audit or a recheck runs, so at merge time this means an agent overstepped. Only pages
+    built at `level` can tell: a book built at another level says nothing about these drafts."""
+    out = []
+    plan, _ = load_plan(root)
+    for ch in normalize_plan(plan)[0]["chapters"] if plan else []:
+        if not re.fullmatch(r"\d+", ch["id"]) or not PAGE_RE.fullmatch(ch["page"]):
+            continue
+        try:
+            with open(os.path.join(root, "book", ch["page"] or f"ch-{ch['id']}.html"), "r", encoding="utf-8", errors="replace") as f:
+                head = f.read(2500)
+        except OSError:
+            continue
+        built = re.search(r'<html[^>]*\bdata-level="(\d+)"', head)
+        mo = re.search(r'name="book-kit:draft-sha" content="([0-9a-f]{64})"', head)
+        if not built or int(built.group(1)) != level:
+            continue
+        info = draft_info(draft_path(root, ch["id"], level))
+        if mo and info["exists"] and info["sha"] != mo.group(1):
+            out.append(ch)
+    return out
+
+
 def migrate_layout(root):
     """v11.0 kept one draft set in .book-state/drafts/; v11.1 keeps one per level in
     drafts/L<level>/. Moves each old draft into the folder of the level it was written at
@@ -1370,15 +1427,18 @@ def inputs_diff(recorded, chapter, ext_idx, lang=None):
 _REGION = re.compile(
     r"""<h[2-6]\b[^>]*\bid\s*=\s*["']sec-([0-9-]+)["'][^>]*>|"""
     r"""<div\b[^>]*\bclass\s*=\s*["'][^"']*\bcallout\b[^"']*\b(summary|recall)\b[^"']*["'][^>]*>""", re.I)
-_REVIEWED = re.compile(r'<!-- book-kit:reviewed rev="(\d+)" sections="([\d.,]+)" -->\s*')
+REVIEWED_RE = re.compile(r'<!-- book-kit:reviewed rev="(\d+)" sections="([\d.,]+)" -->\s*')
 
 
 def section_hashes(path, cid):
     """Editorial regions without the mechanical completion marker."""
     if not Path(path).is_file():
         return {}
-    text = Path(path).read_text(encoding="utf-8", errors="replace")
-    text = _REVIEWED.sub("", DRAFT_STAMP_RE.sub("", text, count=1))
+    return text_section_hashes(Path(path).read_text(encoding="utf-8", errors="replace"), cid)
+
+
+def text_section_hashes(text, cid):
+    text = REVIEWED_RE.sub("", DRAFT_STAMP_RE.sub("", text, count=1))
     parts = list(_REGION.finditer(text))
     initial = "lead" if any(m[1] for m in parts) else str(cid)
     chunks = {initial: text[:parts[0].start()] if parts else text}
@@ -1396,11 +1456,15 @@ def unfinished_sections(brief, info, path, cid):
     if "revision" not in brief or brief.get("before") == info["sha"] or (info["rev"] or 0) <= brief["revision"]:
         return ["revision"]
     required = brief.get("required", {})
+    if brief.get("rewrite") and not required and brief.get("sections"):
+        # A pending rewrite from the earlier 2.1.0 build lacks per-section baselines.
+        # Ask for a fresh plan before accepting an unverified revision.
+        return ["rewrite baseline"]
     if not required:
         return []
     current = section_hashes(path, cid)
     reviewed = set()
-    for rev, ids in _REVIEWED.findall(Path(path).read_text(encoding="utf-8", errors="replace")):
+    for rev, ids in REVIEWED_RE.findall(Path(path).read_text(encoding="utf-8", errors="replace")):
         if int(rev) == info["rev"]:
             reviewed.update(ids.split(","))
     return [sid for sid, old in required.items() if sid not in current or
@@ -1543,10 +1607,17 @@ def brief_writers(root, plan, ext_idx, level, write):
             inputs = chapter_inputs(ch, ext_idx)
             if (prior and prior.get("sections") == inputs["sections"] and prior.get("order") == inputs["order"]
                     and prior.get("lang") == wcfg["lang"] and "revision" in prior
-                    and not (write[cid].get("rewrite") and not prior.get("rewrite"))):
+                    and not (write[cid].get("rewrite") and not (prior.get("rewrite") and prior.get("required")))):
                 continue
             hashes = section_hashes(draft_path(root, cid, level), cid)
-            required = write[cid].get("changed", []) + write[cid].get("added", [])
+            required = (inputs["order"] if mode == "full" and info["exists"] else
+                        write[cid].get("changed", []) + write[cid].get("added", []))
+            # Promoting an unfinished delta to a rewrite must retain the original
+            # baseline for work already performed against the same evidence.
+            if prior and prior.get("lang") == wcfg["lang"]:
+                for sid, old in prior.get("required", {}).items():
+                    if prior["sections"].get(sid) == inputs["sections"].get(sid):
+                        hashes[sid] = old
             briefed[cid] = dict(inputs, before=info["sha"] if info["exists"] else None,
                                 revision=info["rev"] or 0, required={sid: hashes.get(sid) for sid in required},
                                 fp=FP_VERSION, lang=wcfg["lang"], style=wcfg["style"])
@@ -1654,11 +1725,48 @@ def audit_snapshot(root, level, inputs=None):
     return digest_json([level, audit_inputs(root, level) if inputs is None else inputs, published, evidence])
 
 
+def check_finding_scopes(root, findings, out):
+    """A contradictory owner or anchor must never become chapter-wide permission."""
+    plan = normalize_plan(load_plan(root)[0] or {})[0]
+    pages = {ch["page"]: ch["id"] for ch in plan["chapters"]}
+    sections = {anchor(s["id"]): ch["id"] for ch in plan["chapters"] for s in ch["sections"]}
+    for finding in findings:
+        part = finding_part(finding)
+        location = str(finding.get("location", ""))
+        owner = part[3:] if part.startswith("ch-") else None
+        if finding.get("requires_part") and finding["requires_part"] != part:
+            valid = False
+        elif finding.get("by") == "script" and finding.get("requires_part"):
+            continue  # missing inspections grant no editing rights
+        else:
+            valid = part == "cross" or owner in pages.values()
+            named = re.findall(r"(?<![\w.-])([\w.-]+\.html)\b", location)
+            anchors = re.findall(r"#(sec-[0-9-]+)(?![\w.-])", location)
+            valid &= location.count("#") == len(anchors)
+            valid &= all(p in pages and (not owner or pages[p] == owner) for p in named)
+            valid &= all(a in sections and (not owner or sections[a] == owner) for a in anchors)
+            pairs = re.findall(r"([\w.-]+\.html)#(sec-[0-9-]+)", location)
+            valid &= all(pages.get(p) == sections.get(a) for p, a in pairs)
+            if not owner and anchors:
+                valid &= len(pairs) == len(anchors)
+            if owner:
+                valid &= all(c == owner for c in re.findall(r"\bch-(\d+)\b", location))
+                valid &= bool(named or anchors or location == part)
+        if not valid:
+            out["problems"].append({"code": "audit.scope",
+                                    "detail": f"Check finding owner {part} and location {location!r} against the plan."})
+            return False
+    return True
+
+
 def check_batch(root, report, level, out):
     """Only inputs directly covered by an active approval may change during the batch."""
     before = report.get("inputs")
     if not isinstance(before, dict):
         out["problems"].append({"code": "audit.stale", "detail": "Audit this edition again before fixing it."})
+        return False
+    selected = [f for f in report["findings"] if f["id"] in report["approved_ids"]]
+    if not check_finding_scopes(root, selected, out):
         return False
     after = audit_inputs(root, level)
     changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
@@ -1787,6 +1895,8 @@ def audit_overview(root, level):
         if rep:
             findings = [f for f in rep.get("findings") or [] if finding_open(f)]
             out["level"], out["open"] = rep.get("level"), len(findings)
+            out.update(mode=rep.get("mode"), scope=rep.get("scope"), inspected=rep.get("inspected"))
+            out["cross_checked"] = "cross" in rep["inspected"] if isinstance(rep.get("inspected"), list) else None
             if rep.get("status") in OPEN_AUDIT and findings:
                 parts = {}
                 for f in findings:
@@ -1863,9 +1973,11 @@ def suggest_renumber(plan, ext_idx, renames, shas):
     new chapter, nothing of the chapter stayed behind and no target collides with a chapter that
     stays."""
     moves = {}
-    for _, old, new in renames:
+    for epath, old, new in renames:
+        if lesson_path(new)[1] or lesson_path(old)[1]:
+            return {}, f"Conflicting numbering for {old} -> {new}. Review the placement first."
         a, b = source_chapter(old), source_chapter(new)
-        if a and b and a != b:
+        if a and b and a != b and ext_idx[epath]["chapter"] == a:
             moves.setdefault(a, set()).add(b)
     plan_ids = [ch["id"] for ch in plan["chapters"]]
     moves = {a: bs for a, bs in moves.items() if a in plan_ids}
@@ -1878,8 +1990,7 @@ def suggest_renumber(plan, ext_idx, renames, shas):
         mapping[a] = next(iter(bs))
     moved = {old for _, old, _ in renames}
     for e in ext_idx.values():
-        if e["source"] in shas and e["source"] not in moved and e["chapter"] in mapping \
-                and source_chapter(e["source"]) == e["chapter"]:
+        if e["source"] in shas and e["source"] not in moved and e["chapter"] in mapping:
             return {}, f"only part of chapter {e['chapter']} moved ({e['source']} stayed)"
     targets = list(mapping.values())
     if len(set(targets)) != len(targets):
@@ -1905,7 +2016,11 @@ def chapter_drift(plan, ext_idx, shas):
     for e in ext_idx.values():
         if not e.get("source") or e["source"] not in shas:
             continue
-        there = source_chapter(e["source"])
+        # Older kits stored unrecognised paths under misc/. A newly readable label
+        # alone is no evidence that the user moved an existing chapter.
+        lesson, conflict = lesson_path(e["source"])
+        there = (e["chapter"] if conflict or e["rel"].startswith("misc/") else
+                 lesson.split(".")[0] if lesson else None)
         if e.get("chapter") in plan_ids and there:
             here.setdefault(e["chapter"], set()).add(there)
             if there == e["chapter"]:
@@ -2261,8 +2376,13 @@ def extraction_needs(root, sources, shas, ext_idx):
         if reason:
             epath = e["rel"] if e else extraction_path_for(rel, taken)
             taken.add(epath)
-            item = {"path": rel, "read_id": sha, "reason": reason, "chapter": source_chapter(rel),
+            lesson, conflict = lesson_path(rel)
+            item = {"path": rel, "read_id": sha, "reason": reason, "chapter": lesson.split(".")[0] if lesson else None,
                     "extraction": ".book-state/extractions/" + epath}
+            if conflict:
+                item["numbering_warning"] = conflict
+            elif lesson and "." in lesson:
+                item["section_hint"] = lesson
             if ext == ".pdf":
                 item["pages"] = pdf_page_count(sources[rel])
             elif pre and cache and cache.get("extractor", 1) >= OFFICE_EXTRACTOR:
@@ -2429,6 +2549,16 @@ def check_plan(plan):
     return problems, warnings, {"pages": pages, "sections": sections, "supplements": supplements,
                                 "order": order, "supplement_count": len(seen_supp)}
 
+def evidence_digest(rows, ext_idx):
+    """Bind the selected rows to exact notes, including locators and source versions."""
+    evidence = []
+    for row in rows:
+        path, (n,) = expand_ref(row["ref"])
+        record = ext_idx[path]
+        evidence.append([row, record["source"], record["sha256"], record["units"][n]["text"]])
+    return digest_json(evidence)
+
+
 def chapter_slices(plan_raw, plan, info, by_section, ext_idx, cfg, write):
     """Use a single derivation for writer instructions and auditor evidence."""
     raw_by_id = {str(ch.get("id", "")).strip(): ch for ch in plan_raw.get("chapters", []) if isinstance(ch, dict)}
@@ -2457,9 +2587,10 @@ def chapter_slices(plan_raw, plan, info, by_section, ext_idx, cfg, write):
             units[s["id"]] = rows
         name = f"ch-{cid}.json"
         result[name] = {
-            "kit": KIT_VERSION, "level": level, "language": cfg["book"]["language"],
+            "kit": KIT_VERSION, "level": level, "reader_goal": LEVELS[level]["goal"], "language": cfg["book"]["language"],
             "book_title": cfg["book"]["title"], "chapter": raw_by_id.get(cid, {}),
             "units": units, "extractions": paths,
+            "evidence": {sid: evidence_digest(rows, ext_idx) for sid, rows in units.items()},
             "draft": f".book-state/drafts/L{level}/ch-{cid}.html",
             "write": write.get(cid, {"mode": "none"})}
     return result
@@ -2474,7 +2605,7 @@ def render_signature(cfg, templates):
     folder = Path(templates)
     theme = {path.relative_to(folder).as_posix(): file_sha256(path)
              for path in folder.rglob("*") if path.is_file()}
-    return digest_json([cfg["book"], cfg["content"]["level"], cfg["content"]["recall_questions"],
+    return digest_json([KIT_VERSION, cfg["book"], cfg["content"]["level"], cfg["content"]["recall_questions"],
                         cfg["ui"], theme])
 
 

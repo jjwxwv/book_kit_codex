@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="book-kit 2.0.0">
+<meta name="generator" content="book-kit 2.1.0">
 <meta name="book-kit:template" content="11">
-<meta name="book-kit:draft-sha" content="968e0aef50b7bb83e2be0f9e84a349f961117bc4a247dfb9c44589d7c753b49e">
+<meta name="book-kit:draft-sha" content="790a3dba83c4eb407cfcbbaa8f6e758f3ebf6d9bf9661a1705fb1300345dec14">
 <title>2 การสรุปข้อมูลด้วยตัวเลข — สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล</title>
 <link rel="stylesheet" href="assets/theme.css">
 <link rel="stylesheet" href="assets/style.css">
@@ -21,7 +21,7 @@
 <header class="topbar">
   <button id="toc-open" class="icon-btn" type="button" aria-label="แสดงหรือซ่อนสารบัญ" aria-controls="toc" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
   <a class="book-title" href="index.html">สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล</a>
-  <span class="level-badge">ฉบับเรียบเรียง</span>
+  <span class="level-badge">ฉบับเริ่มเรียน</span>
   <button id="appearance-open" class="icon-btn" type="button" aria-label="การแสดงผล" aria-controls="appearance" aria-expanded="false">Aa</button>
   <button id="theme-toggle" class="icon-btn" type="button" aria-label="สลับธีม"><svg class="i-auto" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor" stroke="none"/></svg><svg class="i-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M2.5 12h2M19.5 12h2M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg><svg class="i-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
 </header>
@@ -55,7 +55,8 @@
 <p class="lead">ข้อมูลดิบหลายร้อยค่าอ่านแล้วมองไม่เห็นภาพ บทนี้สอนวิธีย่อข้อมูลทั้งชุดให้เหลือตัวเลขไม่กี่ตัวที่ตอบคำถามสองข้อ คือ ข้อมูลกองอยู่แถวไหน และกระจายตัวมากแค่ไหน</p>
 
 <h2 id="sec-2-1"><span class="sec-num">2.1</span> ค่ากลางของข้อมูล</h2>
-<p><strong>ค่ากลาง</strong> (measure of central tendency) คือตัวเลขหนึ่งตัวที่ใช้เป็นตัวแทนของข้อมูลทั้งชุด มีสามแบบที่ใช้บ่อย และแต่ละแบบมองข้อมูลคนละมุม</p>
+<p>นักศึกษา 5 คนได้คะแนน 6, 7, 7, 8 และ 22 ถ้าต้องเล่าให้เพื่อนฟังด้วยตัวเลขเดียวว่ากลุ่มนี้ทำคะแนนได้ประมาณเท่าไร คุณจะเลือก 7 หรือ 10 เพราะอะไร</p>
+<p>ตัวเลขที่ใช้แทนข้อมูลทั้งชุดเรียกว่า <strong>ค่ากลาง</strong> (measure of central tendency) วิธีเลือกขึ้นอยู่กับว่าเราอยากรู้คะแนนเมื่อแบ่งให้เท่ากัน คะแนนตรงกลาง หรือคะแนนที่พบมากที่สุด</p>
 
 <dl class="terms">
 <dt>ค่าเฉลี่ยเลขคณิต (mean)</dt>
@@ -68,17 +69,18 @@
 
 <div class="callout formula">
 <p>ค่าเฉลี่ยของกลุ่มตัวอย่าง: <em>x̄</em> = (<em>x</em><sub>1</sub> + <em>x</em><sub>2</sub> + … + <em>x</em><sub><em>n</em></sub>) / <em>n</em> = Σ<em>x</em><sub><em>i</em></sub> / <em>n</em></p>
-<p class="where">โดย <em>x</em><sub><em>i</em></sub> คือข้อมูลตัวที่ <em>i</em> และ <em>n</em> คือจำนวนข้อมูล</p>
+<p class="where"><em>x̄</em> อ่านว่าเอ็กซ์บาร์ หมายถึงค่าเฉลี่ยของตัวอย่าง ส่วน <em>x</em><sub><em>i</em></sub> คือข้อมูลตัวที่ <em>i</em> เครื่องหมาย Σ ให้บวกข้อมูลตั้งแต่ตัวแรกถึงตัวสุดท้าย แล้วหารด้วยจำนวนข้อมูล <em>n</em> จึงต้องมีข้อมูลอย่างน้อยหนึ่งค่า</p>
 </div>
 
 <div class="callout example">
-<p>คะแนนสอบย่อยของนักศึกษา 5 คน: 6, 7, 7, 8, 22</p>
+<p>ลองหาค่ากลางทั้งสามแบบจากคะแนนชุดเดิมที่เรียงจากน้อยไปมากแล้ว</p>
 <ul>
 <li>ค่าเฉลี่ย = (6 + 7 + 7 + 8 + 22) / 5 = 50 / 5 = <strong>10</strong></li>
 <li>มัธยฐาน = ค่าลำดับที่ 3 เมื่อเรียงแล้ว = <strong>7</strong></li>
 <li>ฐานนิยม = <strong>7</strong> (ปรากฏ 2 ครั้ง)</li>
 </ul>
-<p>คะแนน 22 เพียงค่าเดียวดึงค่าเฉลี่ยขึ้นไปถึง 10 ทั้งที่นักศึกษา 4 ใน 5 คนได้ไม่เกิน 8 คะแนน ขณะที่มัธยฐานยังอยู่ที่ 7</p>
+<p>ถ้าแบ่งคะแนนรวมให้เท่ากัน ทุกคนจะได้ 10 คะแนน แต่ถ้าต้องการเล่าผลงานของคนส่วนใหญ่ 7 คะแนนสะท้อนภาพได้ดีกว่า เพราะ 4 ใน 5 คนได้เพียง 6 ถึง 8 คะแนน</p>
+<p>ลองเพิ่มคะแนนสูงสุดจาก 22 เป็น 27 ผลรวมจะเพิ่ม 5 คะแนน เมื่อหารให้ 5 คน ค่าเฉลี่ยจึงเพิ่มอีกคนละ 1 เป็น 11 ส่วนคนตรงกลางยังได้ 7 เท่าเดิม</p>
 </div>
 
 <div class="callout warn">

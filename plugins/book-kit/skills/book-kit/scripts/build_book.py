@@ -43,8 +43,8 @@ E = html.escape
 # UI strings. Languages other than Thai fall back to English.
 STRINGS = {
     "th": {
-        "level_1": "ฉบับทบทวน", "level_1_long": "ฉบับทบทวนก่อนสอบ",
-        "level_2": "ฉบับเรียบเรียง", "level_2_long": "ฉบับเรียบเรียงใหม่",
+        "level_1": "ฉบับทบทวน", "level_1_long": "ระดับ 1 · ทบทวนก่อนสอบสำหรับผู้มีพื้นฐาน",
+        "level_2": "ฉบับเริ่มเรียน", "level_2_long": "ระดับ 2 · เรียนตั้งแต่พื้นฐาน",
         "toc_title": "สารบัญ", "toc_filter": "ค้นหาหัวข้อ", "toc_open": "แสดงหรือซ่อนสารบัญ",
         "toc_empty": "ไม่พบหัวข้อที่ค้นหา", "progress": "ความคืบหน้าการอ่านหน้านี้",
         "appearance": "การแสดงผล", "theme": "สลับธีม", "skip": "ข้ามไปที่เนื้อหา",
@@ -63,8 +63,8 @@ STRINGS = {
         "l_supp": "เนื้อหาเสริม",
     },
     "en": {
-        "level_1": "Review edition", "level_1_long": "Exam-review edition",
-        "level_2": "Study edition", "level_2_long": "Study edition",
+        "level_1": "Review edition", "level_1_long": "Level 1 · Exam review for returning learners",
+        "level_2": "Study edition", "level_2_long": "Level 2 · Learn from the basics",
         "toc_title": "Contents", "toc_filter": "Find a topic", "toc_open": "Show or hide contents",
         "toc_empty": "No topic matches", "progress": "Reading progress on this page",
         "appearance": "Appearance", "theme": "Switch theme", "skip": "Skip to content",

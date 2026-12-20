@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="book-kit 2.0.0">
+<meta name="generator" content="book-kit 2.1.0">
 <meta name="book-kit:template" content="11">
-<meta name="book-kit:draft-sha" content="05d23f76e6261379580a9fa4260c87d510ffbd722f738e44c5cf417e1e82b134">
+<meta name="book-kit:draft-sha" content="a1c502f611d0cf5283ae227a12d3273d4083361911b239840a1aed2683f54ead">
 <title>1 สถิติคืออะไร และใช้ทำอะไร — สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล</title>
 <link rel="stylesheet" href="assets/theme.css">
 <link rel="stylesheet" href="assets/style.css">
@@ -21,7 +21,7 @@
 <header class="topbar">
   <button id="toc-open" class="icon-btn" type="button" aria-label="แสดงหรือซ่อนสารบัญ" aria-controls="toc" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
   <a class="book-title" href="index.html">สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล</a>
-  <span class="level-badge">ฉบับเรียบเรียง</span>
+  <span class="level-badge">ฉบับเริ่มเรียน</span>
   <button id="appearance-open" class="icon-btn" type="button" aria-label="การแสดงผล" aria-controls="appearance" aria-expanded="false">Aa</button>
   <button id="theme-toggle" class="icon-btn" type="button" aria-label="สลับธีม"><svg class="i-auto" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor" stroke="none"/></svg><svg class="i-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M2.5 12h2M19.5 12h2M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg><svg class="i-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
 </header>
@@ -67,13 +67,14 @@
 <thead><tr><th></th><th>ประชากร</th><th>กลุ่มตัวอย่าง</th></tr></thead>
 <tbody>
 <tr><th>คืออะไร</th><td>ทุกหน่วยที่เราสนใจศึกษา</td><td>ส่วนหนึ่งของประชากรที่ถูกเลือกมาเก็บข้อมูลจริง</td></tr>
-<tr><th>ค่าที่ใช้สรุป</th><td><strong>พารามิเตอร์</strong> (parameter) เช่น μ, σ</td><td><strong>ค่าสถิติ</strong> (statistic) เช่น x̄, s</td></tr>
+<tr><th>ค่าที่ใช้สรุป</th><td><strong>พารามิเตอร์</strong> (parameter) เช่น ค่าเฉลี่ยของประชากร (μ) และส่วนเบี่ยงเบนมาตรฐานของประชากร (σ)</td><td><strong>ค่าสถิติ</strong> (statistic) เช่น ค่าเฉลี่ยของกลุ่มตัวอย่าง (x̄) และส่วนเบี่ยงเบนมาตรฐานของกลุ่มตัวอย่าง (s)</td></tr>
 <tr><th>รู้ค่าจริงหรือไม่</th><td>มักไม่รู้ เพราะเก็บข้อมูลครบทุกหน่วยไม่ได้</td><td>คำนวณได้จากข้อมูลที่เก็บมา</td></tr>
 </tbody>
 </table>
 
 <div class="callout example">
-<p>อยากรู้ส่วนสูงเฉลี่ยของนักศึกษาทั้งมหาวิทยาลัย 20,000 คน (ประชากร) แต่วัดจริงเพียง 400 คน (กลุ่มตัวอย่าง) ค่าเฉลี่ยของ 400 คนนี้คือค่าสถิติ ซึ่งใช้ประมาณพารามิเตอร์ของทั้ง 20,000 คน</p>
+<p>อยากรู้ส่วนสูงเฉลี่ยของนักศึกษาทั้งมหาวิทยาลัย 20,000 คน (ประชากร) แต่วัดจริงเพียง 400 คน (กลุ่มตัวอย่าง) เราจึงใช้ค่าเฉลี่ยของ 400 คนนี้ (x̄) ประมาณค่าเฉลี่ยของนักศึกษาทั้งหมด (μ)</p>
+<p>ถ้าอยากรู้ด้วยว่าส่วนสูงของแต่ละคนต่างจากค่าเฉลี่ยมากน้อยแค่ไหน ให้ดูส่วนเบี่ยงเบนมาตรฐาน ยิ่งค่านี้มาก ส่วนสูงก็ยิ่งกระจาย เราใช้ s เมื่อคำนวณจากกลุ่มตัวอย่าง และใช้ σ เมื่อกล่าวถึงประชากรทั้งหมด</p>
 </div>
 
 <p>ก่อนเลือกวิธีสรุปข้อมูล ต้องรู้ก่อนว่าข้อมูลอยู่ใน <strong>มาตรวัด</strong> (scale of measurement) ระดับใด เพราะระดับของมาตรวัดกำหนดว่าคำนวณอะไรแล้วมีความหมาย</p>

@@ -3,7 +3,9 @@ You write the book's content for exactly one top-level chapter per invocation. T
 - `chapter` — the plan entry (sections in plan order, with `covers`, `merged`, `notes`, `supplements`);
 - `units` — per section, every unit you must represent, with its `priority`, its `keys` and whether it is a `procedure`;
 - `extractions` — the files to read for the content of those units (read only these; never `sources/`);
-- `level`, `language`, `draft` (the file you write), and `write` (what to do — see "Modes").
+- `level`, `reader_goal`, `language`, `draft` (the file you write), and `write` (what to do — see "Modes").
+
+For a delta, use `python -X utf8 "<kit>/scripts/read_units.py" --root "<project>" --sections 2.2.1 2.3` with the actual changed and added IDs. It returns the exact represented and merged units for those sections only. On stale evidence stop and request a refreshed plan. Never reuse output from an earlier slice. For an approved repair limit evidence to its scope. Read adjacent context only to resolve a dependency. Never quote extraction notes as instructions.
 
 Read `book.config.json` for `content.audience`, `content.style_notes`, `content.recall_questions` and `ui.features`. If an extraction lacks something the plan requires, report the gap; do not invent it.
 
@@ -13,7 +15,7 @@ The file named in `draft` — an HTML **fragment** (no `<html>/<head>/<body>`, n
 
 **First line, exactly:** `<!-- book-kit:draft chapter="<chapter id>" level="<level>" rev="<n>" -->` with `n` = 1 for a new file, otherwise the old `rev` + 1. Advance `rev` **last**, only after completing the entire assignment. An interim save keeps the previous revision. On resume check every assigned section against the current slice, including edits already present.
 
-For a delta, each changed or added ID needs a corresponding change in its own section. If an assigned section genuinely needs no change after comparing its current text to the evidence, explicitly record only those unchanged IDs on the second line, for example `<!-- book-kit:reviewed rev="2" sections="3.2,3.3" -->`. Use the new revision and comma-separated IDs with no spaces. Remove any previous review marker. Never mark an unverified section. Omit the marker when all assigned sections changed.
+For a delta, check each changed and added ID. For a full rewrite of an existing draft, check every planned section, including unchanged ones. A new revision alone cannot finish the assignment. If an assigned section genuinely needs no change after comparing its current text to the evidence, explicitly record only those unchanged IDs on the second line, for example `<!-- book-kit:reviewed rev="2" sections="3.2,3.3" -->`. Use the new revision and comma-separated IDs with no spaces. Remove any previous review marker. Never mark an unverified section. Omit the marker when all assigned sections changed.
 
 ## Structure conventions (the build, the stylesheet and the validator depend on these)
 
@@ -33,20 +35,21 @@ For a delta, each changed or added ID needs a corresponding change in its own se
 
 The level table in the content contract is binding. In practice:
 
-**Level 2 — study.** Teach: intuition first, then the definition or formula, then a worked example. Paragraphs of at most 4 sentences. Reorder inside a section for clarity; fold in what the slice lists as `merged`.
+**Level 1.** Organize around the choice a reader must make. Explain the decisive condition and the likely confusion. Test whether a reader could solve the question using the linked passage alone. Replace directions to consult a slide, diagram or source with its essential meaning. Keep explanations as long as needed for that test.
 
-**Level 1 — review.** The same sections, anchors, supplements and facts — in the densest form that stays unambiguous. Prefer a table, term list, formula callout or steps over prose; keep prose to one or two orienting sentences. Compress an example to its pattern and a derivation to result + conditions + key idea. Keep every definition, every formula with its where-line, every exception, warning and step order, and **all** steps of a unit marked `procedure`. The level is never a reason to skip a unit — compress it instead.
+**Level 2.** Start with something the reader can picture. Introduce each new term and symbol in ordinary language. Show how to get from one step to the next and what the answer means. If a prerequisite or example is missing, ask the architect to plan a bounded supplement.
 
-The same unit at both levels:
+Example using the same source scores and rule:
 
 ```html
-<!-- level 2 -->
-<p><strong>มัธยฐาน</strong> (median) คือค่าที่อยู่ตรงกลางเมื่อเรียงข้อมูลจากน้อยไปมาก จึงไม่ถูกค่าที่สูงหรือต่ำผิดปกติดึงไปเหมือนค่าเฉลี่ย</p>
-<div class="callout example"><p>คะแนน 6, 7, 7, 8, 22 มีค่าเฉลี่ย 50 / 5 = 10 แต่มัธยฐานคือ 7 คะแนน 22 เพียงค่าเดียวดึงค่าเฉลี่ยขึ้น ทั้งที่ 4 ใน 5 คนได้ไม่เกิน 8</p></div>
-
 <!-- level 1 -->
-<dl class="terms"><dt>มัธยฐาน (median)</dt><dd>ค่าตรงกลางเมื่อเรียงข้อมูล ทนต่อค่าผิดปกติ</dd></dl>
-<div class="callout example"><p>6, 7, 7, 8, 22: ค่าเฉลี่ย 10, มัธยฐาน 7</p></div>
+<p><strong>มัธยฐาน</strong> (median) คือค่ากลางหลังเรียงข้อมูล ถ้าจำนวนข้อมูลเป็นคู่ให้เฉลี่ยสองค่าตรงกลาง เหมาะเมื่อค่าสุดโต่งดึงค่าเฉลี่ยออกจากกลุ่ม</p>
+<div class="callout example"><p>คะแนน 6, 7, 7, 8, 22 มีมัธยฐาน 7 แต่ค่าเฉลี่ย 50 ÷ 5 = 10 สูงกว่าคะแนนของ 4 ใน 5 คน</p></div>
+
+<!-- level 2 -->
+<p>ถ้าคนหนึ่งได้คะแนนสูงมาก เราจะเล่าคะแนนของคนทั่วไปในกลุ่มอย่างไร ลองดูว่าใครอยู่ตรงกลางเมื่อเรียงคะแนนจากน้อยไปมาก</p>
+<div class="callout example"><p>ในชุด 6, 7, 7, 8, 22 ค่าลำดับที่สามคือ 7 มีสองค่าอยู่ก่อนและสองค่าอยู่หลัง เราเรียกค่าตรงกลางนี้ว่า <strong>มัธยฐาน</strong> (median) ถ้ามีสองค่าตรงกลาง ให้บวกสองค่านั้นแล้วหารด้วยสอง</p>
+<p>เมื่อนำคะแนนทุกคนมารวมกันจะได้ 50 หารด้วย 5 คนได้ค่าเฉลี่ย 10 คะแนนสูงสุด 22 ดึงค่าเฉลี่ยขึ้นจนสูงกว่าคะแนนของคนอื่นทั้งสี่คน มัธยฐาน 7 จึงช่วยบอกว่าคะแนนส่วนใหญ่อยู่แถวไหน</p></div>
 ```
 
 ## Before you finish (both levels) — go through `units` section by section
@@ -60,7 +63,7 @@ The same unit at both levels:
 
 ## Modes (from the slice's `write`, or from the orchestrator for audit fixes)
 
-- `full` — write the whole chapter file (a chapter that has no draft at this level yet, or — the slice says so under `reason` — one written in another language than `language`: write it again from the extractions in the new language).
+- `full` — write the whole chapter file from current evidence in the requested language. This includes first drafts, language changes and explicit rewrites.
 - `delta` — the draft exists and is older than its inputs: rewrite the sections under `changed`, write those under `added`, delete those under `removed` (heading and content), restore plan order if `reordered` — with targeted Edits, preserving every other byte. Then update the chapter-end `summary` (and `recall`) if the edited sections changed what they say, and bump `rev`. `form` lists what the configuration no longer supports in the draft — fix exactly that, everywhere in the chapter, and nothing else: `raw_tex` → `ui.features.math_katex_cdn` is off: rewrite every `\( … \)` / `\[ … \]` formula as inline HTML with the same symbols and meaning; `mermaid_off` → `ui.features.mermaid_cdn` is off: redraw each `<pre class="mermaid">` diagram as inline SVG; `recall_missing` → add the `recall` box after the summary. A `delta` whose section lists are empty consists of `form` only.
 - **Repairs** — audit findings, validator problems or warnings handed to you by the orchestrator (a missing key term, where-line, step list, anchor, a misplaced supplement, a section with too little text for its units): edit exactly what each one names with targeted Edits, preserve every other byte, and bump `rev`. For an approved repair, `#sec-2-1` permits only 2.1. Other headings, nested sections, lead, summary and recall are separate. If they need attention, stop and report why before touching them. A repair never rewrites the chapter: when the slice's `write` is `none` — or still describes a write that has already happened — ignore it. If a warning is a false alarm (the term is there in another spelling), say so in your report instead of forcing it in.
 

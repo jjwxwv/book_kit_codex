@@ -96,10 +96,13 @@ def main():
     if unsupported:
         out["unsupported"] = unsupported
     unnumbered = [rel for rel in sorted(sources) if not kitlib.source_chapter(rel)]
+    conflicts = {rel: issue for rel in sorted(sources) if (issue := kitlib.lesson_path(rel)[1])}
+    if conflicts:
+        out["numbering_conflicts"] = conflicts
     if unnumbered:
         out["unnumbered"] = {"files": unnumbered,
-                             "tell_user": "these sources are not in a numbered chapter folder (ch2 …, 2 …) and carry no "
-                                          "chapter number of their own: the kit cannot tell which chapter they belong "
+                             "tell_user": "these sources have no numbered chapter, unit or section in their "
+                                          "path: the kit cannot tell which chapter they belong "
                                           "to — the architect places them by content. Move each into its chapter "
                                           "folder (see sources/README.md) to decide it yourself"}
     if args.commit:
@@ -154,6 +157,7 @@ def main():
     cfg, issues = kitlib.effective_config(raw)
     level = cfg["content"]["level"]
     config = {"level": level, "level_name": kitlib.LEVELS[level]["key"],
+              "reader_goal": kitlib.LEVELS[level]["goal"],
               "language": cfg["book"]["language"],
               "recall_questions": cfg["content"]["recall_questions"],
               "palette": cfg["ui"]["palette"],
@@ -208,6 +212,10 @@ def main():
                 out["render"] = {"required": True, "reason": "Settings, templates or navigation changed. Rebuild the HTML."}
         except (OSError, ValueError, KeyError, TypeError):
             out["render"] = {"required": True, "reason": "Missing or invalid book metadata."}
+        changed = [ch["id"] for ch in kitlib.edited_drafts(root, level)]
+        if changed:
+            render = out.setdefault("render", {"required": True, "reason": "Drafts differ from published pages."})
+            render["review_chapters"] = changed
 
     audit = kitlib.audit_overview(root, level)
     if plan_raw is not None and not cfg_error and not any(i["fatal"] for i in issues):

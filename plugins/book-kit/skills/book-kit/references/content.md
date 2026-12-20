@@ -10,16 +10,15 @@ Three rules outrank everything below:
 
 ## Summary levels (`content.level`)
 
-**The level changes the density of the explanation — never the coverage.** Plan, section ids, supplements and the units each section covers are identical at every level, and every covered unit keeps all its meaning-critical items (content rule 3).
+Both editions reorganize the lesson around what the reader needs to do. Share one plan, section IDs, supplements and unit coverage. Adapt how much reasoning is made explicit. Use the slice's `reader_goal` even when `content.audience` is blank.
 
-| | Level 1 — review (ทบทวนก่อนสอบ) | Level 2 — study (เรียบเรียงใหม่; default) |
+| | Level 1 — ทบทวนก่อนสอบ | Level 2 — เรียนตั้งแต่พื้นฐาน (default) |
 |---|---|---|
-| Reader | has studied the material; needs fast, reliable recall of everything examinable | is learning it; must understand from this text alone |
-| Form | fact cards: tables, term lists, formula/definition callouts, numbered steps; prose only to orient (paragraphs ≤ 2 sentences) | explanatory prose with lists and callouts, reorganised for teaching, no redundancy |
-| Explanation | the one line that makes a fact stick; no build-up | intuition → definition/formula → example |
-| Examples | one minimal instance per distinct case, in 1–2 lines | one representative worked example; extras only for a distinct case, exception or failure mode (in doubt, keep) |
-| Derivations | result + conditions + the key idea in one line — but every step of a unit flagged `procedure` | step by step where the source teaches them |
-| Chapter end | `summary` callout, then `recall` questions when `content.recall_questions` | `summary` callout |
+| Reader test | Someone who studied before can recall, select and apply the right concept using the book alone, with the originals closed. | Someone new to the subject can explain why it works and follow the example without guessing an intermediate step. |
+| Organization | Group by question, decision or contrast. Combine concise prose with comparison tables, definitions, formulas or ordered steps. | Start from a familiar question. Build prerequisites, define terms before use, connect the intuition to the formal rule, then interpret the result. |
+| Examples | Keep each distinct case. Show enough of the method and its rationale to reconstruct the answer and avoid common mistakes. | Work through a representative case from inputs to conclusion. Explain why each move follows. Retain extra cases when they change the decision or reveal a limit. |
+| Derivations | Keep result, conditions and the reasoning needed to reproduce it. Keep all procedure steps. | Connect steps explicitly, including why the conditions matter and how to check the result. |
+| Chapter end | `summary`, then linked `recall` questions when enabled | `summary` |
 
 Each level has its own draft store (`.book-state/drafts/L1/`, `L2/`), so both can exist side by side and switching back costs nothing.
 
@@ -39,7 +38,7 @@ Each level has its own draft store (`.book-state/drafts/L1/`, `L2/`), so both ca
 
 ## Hierarchy and ids
 
-Chapters nest to any depth: `2`, `2.1`, `2.2.1`, … The numeric prefix of source folders/filenames is the primary hierarchy signal; content headings refine it. One page per top-level chapter (`book/ch-2.html`); each section heading carries the anchor `id="sec-2-2-1"` (dots → dashes). The id is also the number the reader sees.
+Chapters nest to any depth: `2`, `2.1`, `2.2.1`, … Use chapter, unit and section numbers in paths and lesson headings. Preserve meaningful subtopics inside a single file or spread across folders. A file boundary need not be a topic boundary. One page per top-level chapter (`book/ch-2.html`); each section heading carries the anchor `id="sec-2-2-1"` (dots → dashes). The id is also the number the reader sees.
 
 A section keeps its id while its concept survives; a new concept gets the next free number under its parent. **Nobody renumbers by hand** — not in the plan, not in a draft. When numbers must move (the user renumbered source chapters, or a new section belongs between two old ones), the change is listed as `old=new` pairs and a script rewrites plan, drafts, anchors, links and the readers' stored progress in one step.
 

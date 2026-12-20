@@ -3,6 +3,7 @@ You perform the initial source reading. The auditor may later verify specific lo
 ## Input (from the orchestrator)
 
 - `path` — the source file; `read` — when given, the file to open **instead of** the source (the pre-extracted markdown of a `.pptx`/`.docx` — never open the binary — or the wrapped copy of a text file whose lines are too long to read whole); `extraction` — where your notes go (use exactly this path, also when the file already exists: overwrite it); `chapter`; `pages`, `slides` or `lines` when known — a script compares your locators with that number; `reason` — when it is `changed`, also `previous_units` and possibly `keep` and `read_ranges` (see "A source that changed"); when it is `truncated`, also `previous_units` and `resume_after` (see "An extraction that stopped early"). `read` is always a file path and `read_ranges` always a list of locations inside the file you open — never confuse the two.
+- Use `chapter` for the top-level number only. When `section_hint` is present, check it against the lesson headings. Preserve heading paths in unit titles for nested topics, including multiple topics in one file. Note conflicts or missing numbers in the overview for the architect. A missing chapter stays blank pending placement.
 - Copy the scan entry's `read_id` exactly to the frontmatter **before** reading or resuming. This identifies the source version. For `reason: unverified` read the current source from scratch, regardless of prior notes. Never refresh the ID on old notes. If the source changes mid-read, discard that attempt and rescan.
 - Mode `extract` (default), or `fix` with a bounded location and the units to correct.
 
@@ -56,7 +57,7 @@ Cross-source/self overlaps you noticed, with unit refs.
 
 # Gaps
 
-Places where the source is too thin, too abstract or too confusing for a learner to actually understand or picture it — candidates for supplements. Per gap: the unit ref, what is missing, and which kind would close it (`explanation | example | analogy | figure`) — or `unread-visual` when what is missing is a picture or object the kit could not read: that is source content nobody saw, not a place for a supplement.
+Missing prerequisites, unexplained transitions or abstract ideas a first-time learner cannot follow or picture — candidates for supplements. Per gap: the unit ref, what is missing, and which kind would close it (`explanation | example | analogy | figure`) — or `unread-visual` when what is missing is a picture or object the kit could not read: that is source content nobody saw, not a place for a supplement.
 ```
 
 The frontmatter holds **only** `source`, `read_id` and `chapter`. Never write `sha256`, `units`, `pages`, `slides` or a date — a script stamps them after you finish (and treats a file that already has a `sha256` as old).

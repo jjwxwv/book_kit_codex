@@ -1,16 +1,16 @@
 window.BOOK = {
- "renderSignature": "0943063c20ce05aa6278c6adf737100dce22b92d9067d71c85f067a4b0ba7b3f",
- "kit": "2.0.0",
+ "renderSignature": "9355f0823f39877f227e35c2716c4b3c345fba07f2b47a34b737e343b11904ed",
+ "kit": "2.1.0",
  "slug": "สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล",
  "title": "สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล",
  "language": "th",
  "level": 2,
  "pageHashes": {
-  "ch-1.html": "b2a7a649ac7c2309ae9854cc1697474ec1e2e839fd45737ef8678e824d613ab9",
-  "ch-2.html": "348efcdbc855eb869ca3fa0c73911e686cf1733306604701c2171a8512403a8b",
-  "ch-3.html": "5e6a0d3d32e249bf72a632f9d584a1f44b1395459f8e52a493bfc8341ead92ea",
-  "ch-4.html": "7498e416210348ad50fdd2c5aee85636e0690ad1b689dff52eeea6becd632e91",
-  "index.html": "bb81e35ab14e9dc7f055e75ee1267ecb08fe13d06adf2f6f17358ed3a773ca81"
+  "ch-1.html": "e4e687ae7f764af5c411f6b11fced9e10a9be8459dc6a8a2b0b2d0a026a098f2",
+  "ch-2.html": "93e49020460be3c57737f548e97adaf64c9eefed851a1088ea3a980e772c3a5a",
+  "ch-3.html": "d4b6a1869ee63aeb75ac5db8a1af01d9bdf6d129267823aa90518a8641d83b27",
+  "ch-4.html": "787d7f750427804117877ced9a061abcf9b9a1869b99073601da7158fc787830",
+  "index.html": "a3288b817153fc04c897e85b97521900696139079beecb5f56a1221e9a115d4d"
  },
  "palette": "notebook",
  "palettes": [

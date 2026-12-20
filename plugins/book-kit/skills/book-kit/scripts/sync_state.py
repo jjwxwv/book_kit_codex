@@ -80,6 +80,9 @@ def rewrite_draft(text, mapping):
     def stamp(mo):
         return mo.group(0).replace(f'chapter="{mo.group(1)}"', f'chapter="{m(mo.group(1))}"')
     text = kitlib.DRAFT_STAMP_RE.sub(stamp, text, count=1)
+    text = kitlib.REVIEWED_RE.sub(
+        lambda mo: mo[0].replace('sections="' + mo[2] + '"',
+                                 'sections="' + ",".join(m(s) for s in mo[2].split(",")) + '"'), text)
 
     def heading(mo):
         sid = mo.group(2).replace("-", ".")
@@ -206,6 +209,15 @@ def renumber(root, mapping, out):
                 old_bytes = f.read()
             new_bytes = rewrite_draft(old_bytes.decode("utf-8", "replace"), mapping).encode("utf-8")
             new_cid = chapter_map.get(old_cid, m(old_cid))
+            # Rebase only those baselines still identical to the pre-move draft.
+            # An actual edit made before interruption must continue to count.
+            pending = briefed.get(old_cid, {}).get("required", {})
+            if pending:
+                before = kitlib.section_hashes(path, old_cid)
+                after = kitlib.text_section_hashes(new_bytes.decode("utf-8"), new_cid)
+                for sid, baseline in pending.items():
+                    if baseline == before.get(sid):
+                        pending[sid] = after.get(m(sid))
             sha_map[hashlib.sha256(old_bytes).hexdigest()] = hashlib.sha256(new_bytes).hexdigest()
             entry = ledger.get(old_cid)
             if entry:
@@ -246,6 +258,11 @@ def renumber(root, mapping, out):
                 or not isinstance(report.get("findings"), list):
             continue
         for f in report["findings"]:
+            if isinstance(f, dict):
+                for key in ("part", "requires_part"):
+                    owner = re.fullmatch(r"ch-(\d+)", str(f.get(key, "")))
+                    if owner:
+                        f[key] = "ch-" + m(owner[1])
             if isinstance(f, dict) and isinstance(f.get("location"), str):
                 loc = re.sub(r"(?<![\w-])sec-(\d+(?:-\d+)*)", lambda mo: "sec-" + _dashed(m(mo.group(1).replace("-", "."))), f["location"])
                 f["location"] = re.sub(r"(?<![\w-])ch-(\d+)(\.html|\b)", lambda mo: f"ch-{m(mo.group(1))}{mo.group(2)}", loc)
@@ -761,28 +778,6 @@ def _clean_finding(f, label):
     return item
 
 
-def _edited_drafts(root, level):
-    """Chapters whose draft no longer is the file its page was built from. Nothing may edit a draft
-    while an audit or a recheck runs, so at merge time this means an agent overstepped. Only pages
-    built at `level` can tell: a book built at another level says nothing about these drafts."""
-    out = []
-    plan, _ = kitlib.load_plan(root)
-    for ch in kitlib.normalize_plan(plan)[0]["chapters"] if plan else []:
-        try:
-            with open(os.path.join(root, "book", ch["page"] or f"ch-{ch['id']}.html"), "r", encoding="utf-8", errors="replace") as f:
-                head = f.read(2500)
-        except OSError:
-            continue
-        built = re.search(r'<html[^>]*\bdata-level="(\d+)"', head)
-        mo = re.search(r'name="book-kit:draft-sha" content="([0-9a-f]{64})"', head)
-        if not built or int(built.group(1)) != level:
-            continue
-        info = kitlib.draft_info(kitlib.draft_path(root, ch["id"], level))
-        if mo and info["exists"] and info["sha"] != mo.group(1):
-            out.append(ch)
-    return out
-
-
 def _line(f):
     text = f["description"]
     tail = ""
@@ -813,6 +808,10 @@ def do_recheck(root, out, n, path, cfg):
     batch = f"A{n}-B{report['batches']}"
     if not isinstance(part, dict) or not isinstance(part.get("results"), list):
         out["problems"].append({"code": "audit.recheck", "detail": "Unreadable recheck. Part and report preserved."})
+        return
+    if part.get("sourceReads", []) != []:
+        out["problems"].append({"code": "audit.budget", "detail": "Rechecks allow no additional source reads. "
+                                "The active batch and recheck part are preserved."})
         return
     ids = [r.get("id") for r in part["results"] if isinstance(r, dict)]
     if (part.get("mode") != "recheck" or part.get("batch") != batch
@@ -861,6 +860,8 @@ def do_recheck(root, out, n, path, cfg):
         replacement_findings.extend(_clean_finding(f, label) for f in evidence["findings"])
     if replacements:
         report.setdefault("replacementParts", {})[batch] = replacements
+        if isinstance(report.get("inspected"), list):
+            report["inspected"] = sorted(set(report["inspected"]) | set(replacements))
     fixed, still, unknown = [], [], []
     for r in part["results"]:
         f = by_id.get(r.get("id")) if isinstance(r, dict) else None
@@ -877,8 +878,10 @@ def do_recheck(root, out, n, path, cfg):
     for raw in part.get("findings") or []:
         if isinstance(raw, dict):
             new.append(dict(_clean_finding(raw, _finding_part(raw)), introduced_by_fix=True))
+    if not kitlib.check_finding_scopes(root, new, out):
+        return
     level = report.get("level") if report.get("level") in kitlib.LEVELS else cfg["content"]["level"]
-    for ch in _edited_drafts(root, level):
+    for ch in kitlib.edited_drafts(root, level):
         new.append({"severity": "critical", "type": "consistency", "location": ch["page"], "part": f"ch-{ch['id']}",
                     "description": f"the draft of chapter {ch['id']} changed after its page was built, while the recheck "
                                    "ran — an auditor must never edit a draft",
@@ -895,9 +898,6 @@ def do_recheck(root, out, n, path, cfg):
     report["snapshot"] = snapshot
     report.pop("approved_ids", None)
     report["open"] = {s: sum(1 for f in open_now if f.get("severity") == s) for s in SEVERITIES}
-    for r in part.get("sourceReads") or []:
-        if isinstance(r, dict):
-            report.setdefault("sourceReads", []).append(r)
     write_json(rpath, report)
     os.remove(path)
     out["audit"] = {"report": f".book-state/audits/audit-{n}.json", "status": report["status"], "level": level,
@@ -952,6 +952,7 @@ def do_merge_audit(root, out, expect, mode, number):
     inputs = kitlib.audit_inputs(root, level)
     snapshot = kitlib.audit_snapshot(root, level, inputs)
     findings, reads, labels = [], [], []
+    inspected = []
     verdicts, disputed = {}, set()
     prior_n, prior = kitlib.audit_latest(root, level)
     owners = {f["id"]: _finding_part(f) for f in (prior or {}).get("findings", []) if _open(f)}
@@ -996,6 +997,8 @@ def do_merge_audit(root, out, expect, mode, number):
         checks = data.get("sourceReads", [])
         if len(checks) > budgets.get(cid, 0):
             synthetic(label, f"{label} exceeded its source spot-check budget of {budgets.get(cid, 0)}")
+        else:
+            inspected.append(label)
         reads.extend(r for r in checks if isinstance(r, dict))
         for v in data.get("prior", []):
             token = str(v.get("id", "")) if isinstance(v, dict) else ""
@@ -1012,7 +1015,7 @@ def do_merge_audit(root, out, expect, mode, number):
         if label not in labels:
             synthetic(label, f"no audit part for {label} — the auditor for it did not report; this part was not audited", requires_part=True)
             labels.append(label)
-    for ch in _edited_drafts(root, level):
+    for ch in kitlib.edited_drafts(root, level):
         synthetic(f"ch-{ch['id']}", f"the draft of chapter {ch['id']} changed after its page was built, while the audit ran — "
                                     "an auditor must never edit a draft", typ="consistency", location=ch["page"],
                   fix="review the change (it is not in the book yet), then rebuild or rewrite the chapter")
@@ -1075,6 +1078,8 @@ def do_merge_audit(root, out, expect, mode, number):
         superseded.append((os.path.join(adir, name), old))
         out.setdefault("superseded", []).append(f"A{mo.group(1)}")
 
+    if not kitlib.check_finding_scopes(root, findings, out):
+        return
     findings.sort(key=lambda f: (SEVERITIES.index(f["severity"]), f["location"]))
     for i, f in enumerate(findings, 1):
         f["id"] = f"F{i}"
@@ -1085,6 +1090,7 @@ def do_merge_audit(root, out, expect, mode, number):
               "mode": mode, "level": level,
               "inputs": inputs, "snapshot": snapshot,
               "scope": "book" if mode == "full" else chapters,
+              "inspected": inspected,
               "status": "pending_approval" if findings else "clean",
               "summary": summary, "sourceReads": reads,
               "findings": [dict({"id": f["id"]}, **{k: v for k, v in f.items() if k != "id"}) for f in findings]}
@@ -1107,7 +1113,8 @@ def do_merge_audit(root, out, expect, mode, number):
         if os.path.exists(part):
             os.remove(part)
     out["audit"] = {"report": f".book-state/audits/audit-{n}.json", "status": report["status"], "level": level,
-                    "summary": summary, "parts": labels, "carried": carried, "closed_prior": closed,
+                    "summary": summary, "parts": labels, "inspected": inspected, "scope": report["scope"],
+                    "mode": mode, "carried": carried, "closed_prior": closed,
                     "findings": [_line(f) for f in findings]}
     if findings:
         out["audit"]["reference"] = kitlib.approval_ref(n, report)
@@ -1177,6 +1184,9 @@ def do_set_audit(root, out, status, number, confirm, findings):
             return
         if os.path.exists(os.path.join(kitlib.audits_dir(root), f"audit-{n}.part-recheck.json")):
             out["problems"].append({"code": "audit.recheck", "detail": "Stale recheck exists. Review before starting a new batch."})
+            return
+        selected = [f for f in report["findings"] if f["id"] in scope]
+        if not kitlib.check_finding_scopes(root, selected, out):
             return
         from decision import consume
         if not consume(root, path, confirm, scope):

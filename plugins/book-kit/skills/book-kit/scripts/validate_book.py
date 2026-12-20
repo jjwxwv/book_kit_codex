@@ -21,7 +21,7 @@ Warnings (never block; the auditor judges each): extraction.error, extraction.st
   extraction.locator_gap, extraction.length_unverified, sources.unsupported, sources.visual_unread,
   coverage.brevity_reason, coverage.priority_omitted, content.section_thin,
   content.key_missing, formula.where_missing, level.steps_missing, level.long_paragraph,
-  level.recall_missing, chapter.summary_missing, supplement.misplaced, terms.inconsistent, plan.order,
+  level.recall_missing, level.recall_link, level.example_check, chapter.summary_missing, supplement.misplaced, terms.inconsistent, plan.order,
   plan.chapter_drift, sources.unnumbered, ui.contrast, config.*, toc.parse_desync, book.legacy_build, plan.legacy_coverage.
 
 Usage (project = current directory, or --root <dir>):
@@ -47,7 +47,7 @@ import make_palette  # noqa: E402
 # HTML void elements never emit an endtag event; pushing them would desync the #toc open-tag stack.
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input",
              "link", "meta", "param", "source", "track", "wbr"}
-# Level 1 keeps prose to orientation (<= 2 sentences per paragraph). A paragraph longer than this
+# Level 1 favours short, scannable explanations. A paragraph longer than this
 # many non-whitespace characters is reported for the auditor (heuristic, non-blocking).
 L1_PARA_LIMIT = 360
 # The coverage ledger proves that the plan accounts for every unit — not that a draft contains it.
@@ -75,6 +75,11 @@ class PageScan(HTMLParser):
         self.paragraph_lengths = []    # non-whitespace chars per <p> inside <main>
         self.sec_seq = []              # [section id, tag, visible number or None] in document order
         self.sec_has_ol = set()        # sections that contain an ordered list
+        self.sec_examples = set()      # explicit examples or illustrations in the teaching text
+        self.recall_links = []         # answer links per recall question
+        self._recall = False
+        self._question = None
+        self._answer_link = None
         self.sec_chars = {}            # section id -> non-whitespace characters of its own content
         self._outside = None           # [tag, depth] while inside the chapter summary/recall or a <nav>
         self.formulas = self.formulas_bare = 0
@@ -123,6 +128,13 @@ class PageScan(HTMLParser):
                 self._outside[1] += 1 if tag == self._outside[0] else 0
             elif tag == "nav" or (tag == "div" and "callout" in classes and ("summary" in classes or "recall" in classes)):
                 self._outside = [tag, 1]       # chapter-end boxes and navigation are not section content
+                self._recall = tag == "div" and "recall" in classes
+            if self._recall:
+                if tag == "li":
+                    self._question = set()
+                    self.recall_links.append(self._question)
+                elif tag == "a" and self._question is not None:
+                    self._answer_link = (a.get("href") or "", [])
             sec = re.fullmatch(r"sec-(\d+(?:-\d+)*)", a.get("id") or "")
             if sec:
                 self._cur_sec = sec.group(1).replace("-", ".")
@@ -144,7 +156,9 @@ class PageScan(HTMLParser):
                     self.formulas += 1
             if self._formula is not None and "where" in classes:
                 self._formula[1] = True
-            if tag == "ol":
+            if self._outside is None and (tag == "figure" or ("callout" in classes and "example" in classes)):
+                self.sec_examples.add(self._cur_sec)
+            if tag == "ol" and self._outside is None:
                 self.sec_has_ol.add(self._cur_sec)
             if tag == "strong":
                 self._strong = []
@@ -162,6 +176,8 @@ class PageScan(HTMLParser):
             self.hrefs.append(a["href"])
 
     def handle_data(self, data):
+        if self._answer_link is not None:
+            self._answer_link[1].append(data)
         if self._p is not None:
             self._p.append(data)
         if self._main:
@@ -182,10 +198,20 @@ class PageScan(HTMLParser):
         if tag == "p":
             self._close_p()
         if self._main:
+            if tag == "a" and self._answer_link is not None:
+                href, parts = self._answer_link
+                if self._question is not None:
+                    self._question.add((href, "".join(parts).strip()))
+                self._answer_link = None
+            if tag == "li":
+                self._question = None
+                self._answer_link = None
             if self._outside is not None and tag == self._outside[0]:
                 self._outside[1] -= 1
                 if self._outside[1] <= 0:
                     self._outside = None
+                    self._recall = False
+                    self._question = None
             if self._heading is not None and tag == self._heading[1]:
                 m = re.match(r"\s*(\d+(?:\.\d+)*)(?!\S)", "".join(self._heading[2]))
                 self._heading[0][2] = m.group(1) if m else None
@@ -307,6 +333,10 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
                             {k: v for k, v in evidence.items() if k != "write"}):
                         fail("audit.slice", f"{name}: missing or outdated chapter evidence. Run sync_state.py --plan.")
         unnumbered = [rel for rel in sorted(sources) if not kitlib.source_chapter(rel)]
+        for rel in sorted(sources):
+            issue = kitlib.lesson_path(rel)[1]
+            if issue:
+                warn("sources.numbering_conflict", f"{rel}: {issue}")
         if unnumbered:
             warn("sources.unnumbered",
                  f"{len(unnumbered)} source file(s) sit outside a numbered chapter folder ({', '.join(unnumbered[:6])}"
@@ -609,20 +639,31 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
             if level == 1:
                 if cfg["content"]["recall_questions"] and "recall" not in ps.callouts:
                     warn("level.recall_missing", f"{page}: level 1 with content.recall_questions but no recall callout")
+                if "recall" in ps.callouts:
+                    targets = {(prefix + "#" + kitlib.anchor(sid), sid) for sid in plan_ids for prefix in ("", page)}
+                    missing = [str(i) for i, links in enumerate(ps.recall_links, 1) if not links or links - targets]
+                    if not ps.recall_links or missing:
+                        issue = "no list items" if not ps.recall_links else "check question(s) " + ", ".join(missing)
+                        warn("level.recall_link", f"{page}: {issue}. Link each answer to a section in this chapter "
+                             "and display the matching section number.")
                 longs = [n for n in ps.paragraph_lengths if n > L1_PARA_LIMIT]
                 if longs:
                     warn("level.long_paragraph", f"{page}: {len(longs)} paragraph(s) longer than {L1_PARA_LIMIT} "
-                                                 f"characters (longest {max(longs)}) — level 1 keeps prose to "
-                                                 "orientation; auditor must judge")
+                                                 f"characters (longest {max(longs)}) — check readability while "
+                                                 "preserving explanations needed for independent review")
             if ps.formulas_bare:
                 warn("formula.where_missing", f"{page}: {ps.formulas_bare} of {ps.formulas} formula callout(s) have no "
                                               "<p class=\"where\"> line — auditor must check that every symbol is "
                                               "defined at its first use")
             page_text = kitlib.norm_text(html_mod.unescape(" ".join(ps.main_text)))
-            missing_keys, missing_steps = [], []
+            missing_keys, missing_steps, check_examples = [], [], []
             for sid in plan_ids:
+                needs_example = False
                 for epath, n, unit_state in by_section.get(sid, []):
                     unit = ext_idx[epath]["units"][n]
+                    if unit_state == "represented" and ("abstract" in unit["flags"] or
+                                                        (level == 2 and "procedure" in unit["flags"])):
+                        needs_example = True
                     for key in unit["keys"]:
                         k = kitlib.norm_text(key)
                         if k and k not in page_text:
@@ -630,6 +671,11 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
                     if "procedure" in unit["flags"] and unit_state == "represented" and not any(
                             s is not None and (sid == cid or s == sid or s.startswith(sid + ".")) for s in ps.sec_has_ol):
                         missing_steps.append(f"ext:{epath}#U{n} (section {sid})")
+                if needs_example and sid not in ps.sec_examples:
+                    check_examples.append(sid)
+            if check_examples:
+                warn("level.example_check", f"{page}: section(s) {', '.join(check_examples)} have no marked example "
+                     "or figure. Check the prose for a concrete illustration or worked procedure before suggesting additions.")
             if missing_keys:
                 warn("content.key_missing", f"{page}: {len(missing_keys)} key term(s) of covered units are not in the "
                                             f"chapter: {'; '.join(missing_keys[:8])}"
