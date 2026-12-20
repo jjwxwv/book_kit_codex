@@ -34,7 +34,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from datetime import date, datetime, timezone
 
@@ -70,6 +72,59 @@ def write_json(path, data):
 # ----------------------------------------------------------------------------- renumber
 def _dashed(sid):
     return sid.replace(".", "-")
+
+
+def retire_missing_targets(report, plan):
+    """Reconcile only previously accepted findings, never new audit submissions."""
+    pages = {ch["page"] for ch in plan["chapters"]}
+    owners = {"ch-" + ch["id"] for ch in plan["chapters"]}
+    anchors = {kitlib.anchor(s["id"]) for ch in plan["chapters"] for s in ch["sections"]}
+    removed = []
+    for f in report["findings"]:
+        if not kitlib.finding_open(f):
+            continue
+        owner = kitlib.finding_part(f)
+        location = str(f.get("location", ""))
+        targets = re.findall(r"(?<![\w.-])(?:[\w.-]+\.html(?:#sec-\d+(?:-\d+)*)?|#sec-\d+(?:-\d+)*)", location)
+        live = []
+        for target in targets:
+            page, _, anchor = target.partition("#")
+            if (not page or page in pages) and (not anchor or anchor in anchors):
+                live.append(target)
+        owner_gone = owner.startswith("ch-") and owner not in owners
+        if not owner_gone and len(live) == len(targets):
+            continue
+        removed.append(f.get("id", "?"))
+        if live and not owner_gone:
+            # A cross-book issue can still apply to the remaining pages.
+            f.setdefault("original_location", location)
+            f["location"] = ", ".join(live)
+            f["unconfirmed"] = True
+        else:
+            f["resolution"] = "target_removed"
+    return removed
+
+
+def reconcile_pending_audits(root, plan, out):
+    """Record removals before another chapter or section takes the vacated number."""
+    changes = []
+    for number, report in kitlib.audit_reports(root):
+        if not report or report.get("status") not in kitlib.OPEN_AUDIT or not isinstance(report.get("findings"), list):
+            continue
+        removed = retire_missing_targets(report, plan)
+        if not removed:
+            continue
+        if report["status"] == "approved":
+            out["problems"].append({"code": "audit.stale", "detail": f"A{number} has an active batch targeting "
+                                    "removed content. Stop and resolve that batch before changing the plan."})
+            return False
+        if not any(kitlib.finding_open(f) for f in report["findings"]):
+            report["status"] = "retired"
+        changes.append((number, report, removed))
+    for number, report, removed in changes:
+        write_json(Path(kitlib.audits_dir(root), f"audit-{number}.json"), report)
+        out.setdefault("removed_audit_targets", {})[f"A{number}"] = removed
+    return True
 
 
 def rewrite_draft(text, mapping):
@@ -120,6 +175,34 @@ def sort_chapters(plan):
     return True
 
 
+def reserve_removed_sections(root, plan, mapping):
+    """Give displaced draft regions a free sibling ID until the writer removes them.
+
+    The plan already excludes those regions. Drafts and ledgers still include them,
+    so a direct remap would merge two anchors and erase the deletion assignment.
+    """
+    if not any("." in key for key in mapping):
+        return
+    live = {s["id"] for ch in plan["chapters"] for s in ch["sections"]}
+    targets = {kitlib.remap_id(s, mapping) for s in live}
+    prior = set()
+    for level in kitlib.LEVELS:
+        ledger = kitlib.load_ledger(root, level)
+        for cid in {k.split(".")[0] for k in mapping if "." in k}:
+            prior.update(kitlib.section_hashes(kitlib.draft_path(root, cid, level), cid))
+            prior.update(ledger.get(cid, {}).get("sections") or {})
+    used = live | targets | prior | set(mapping) | set(mapping.values())
+    for sid in sorted(prior - live, key=lambda s: (s.count("."), s)):
+        if "." not in sid or kitlib.remap_id(sid, mapping) not in targets:
+            continue
+        parent = kitlib.remap_id(sid, mapping).rsplit(".", 1)[0]
+        number = 1
+        while f"{parent}.{number}" in used:
+            number += 1
+        mapping[sid] = f"{parent}.{number}"
+        used.add(mapping[sid])
+
+
 def renumber(root, mapping, out):
     """Apply {old id: new id} (chapters and/or sections) to the plan, every level's drafts and
     ledgers, and the extraction frontmatter. All-or-nothing: validates first, then writes."""
@@ -142,7 +225,11 @@ def renumber(root, mapping, out):
     m = lambda sid: kitlib.remap_id(str(sid).strip(), mapping)      # noqa: E731
     # what every draft was written from is settled under the old ids first, so the renumbering
     # can never be mistaken for (or hide) a change of content
-    old_plan, old_ext = kitlib.normalize_plan(plan)[0], kitlib.extraction_index(root)
+    old_plan, shape = kitlib.normalize_plan(plan)
+    requested = set(mapping)
+    reserve_removed_sections(root, old_plan, mapping)
+    displaced = mapping.keys() - requested
+    old_ext = kitlib.extraction_index(root)
     for level in kitlib.LEVELS:
         if os.path.isdir(kitlib.drafts_dir(root, level)):
             kitlib.settle_ledger(root, old_plan, old_ext, level)
@@ -161,6 +248,9 @@ def renumber(root, mapping, out):
                                 "detail": f"{mapping} would give two chapters or sections the same id — nothing was changed"})
         return False
 
+    # Check the old numbering before remapping surviving targets into free slots.
+    if not shape and not kitlib.check_plan(old_plan)[0] and not reconcile_pending_audits(root, old_plan, out):
+        return False
     # 1) plan
     for ch in plan["chapters"]:
         if not isinstance(ch, dict):
@@ -223,6 +313,13 @@ def renumber(root, mapping, out):
             if entry:
                 fresh = entry.get("draft_sha") == hashlib.sha256(old_bytes).hexdigest()
                 secs = entry.get("sections") if isinstance(entry.get("sections"), dict) else {}
+                # An older draft can predate its ledger. Preserve an explicit
+                # deletion in that case too, even if the plan no longer lists it.
+                if displaced:
+                    regions = kitlib.section_hashes(path, old_cid)
+                    for sid in sorted(displaced & regions.keys() - secs.keys()):
+                        secs[sid] = regions[sid]
+                        entry.setdefault("order", []).append(sid)
                 new_ledger[new_cid] = dict(
                     {k: entry[k] for k in ("fp", "lang", "style") if k in entry},
                     draft_sha=hashlib.sha256(new_bytes).hexdigest() if fresh else None,
@@ -258,12 +355,13 @@ def renumber(root, mapping, out):
                 or not isinstance(report.get("findings"), list):
             continue
         for f in report["findings"]:
-            if isinstance(f, dict):
-                for key in ("part", "requires_part"):
-                    owner = re.fullmatch(r"ch-(\d+)", str(f.get(key, "")))
-                    if owner:
-                        f[key] = "ch-" + m(owner[1])
-            if isinstance(f, dict) and isinstance(f.get("location"), str):
+            if not kitlib.finding_open(f):
+                continue
+            for key in ("part", "requires_part"):
+                owner = re.fullmatch(r"ch-(\d+)", str(f.get(key, "")))
+                if owner:
+                    f[key] = "ch-" + m(owner[1])
+            if isinstance(f.get("location"), str):
                 loc = re.sub(r"(?<![\w-])sec-(\d+(?:-\d+)*)", lambda mo: "sec-" + _dashed(m(mo.group(1).replace("-", "."))), f["location"])
                 f["location"] = re.sub(r"(?<![\w-])ch-(\d+)(\.html|\b)", lambda mo: f"ch-{m(mo.group(1))}{mo.group(2)}", loc)
         if write_json(os.path.join(adir, name), report):
@@ -660,6 +758,43 @@ def coverage_path(root):
     return os.path.join(root, ".book-state", "plan", "coverage.json")
 
 
+def plan_files(state):
+    """Only state that the planning and renumbering steps can change."""
+    patterns = ("plan/*.json", "plan/slices/*.json", "unit-sources.json", "extractions/**/*.md",
+                "drafts/L*/inputs.json", "drafts/L*/ch-*.html", "drafts/removed/L*/ch-*.html",
+                "audits/audit-*.json")
+    return {p.relative_to(state): kitlib.file_sha256(p) for pattern in patterns for p in state.glob(pattern)
+            if p.is_file() and ".part-" not in p.name}
+
+
+def commit_plan(state, stage, before, backup):
+    after = plan_files(stage)
+    if plan_files(state) != before:
+        raise OSError("Planning inputs changed during renumbering. Scan again.")
+    changed = []
+    try:
+        for rel in sorted(before.keys() | after.keys()):
+            if before.get(rel) == after.get(rel):
+                continue
+            dest, saved = state / rel, backup / rel
+            if dest.is_symlink() or not dest.resolve().is_relative_to(state.resolve()):
+                raise OSError(f"Refusing linked state: {rel}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if rel in before:
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(dest, saved)
+            changed.append((dest, saved))
+            if rel in after:
+                os.replace(stage / rel, dest)
+    except OSError:
+        for dest, saved in reversed(changed):
+            if saved.exists():
+                os.replace(saved, dest)
+            else:
+                dest.unlink(missing_ok=True)
+        raise
+
+
 def do_plan(root, out, rewrite=False):
     plan_raw, err = kitlib.load_plan(root)
     if err:
@@ -667,13 +802,43 @@ def do_plan(root, out, rewrite=False):
         return
     # a setting that decides WHAT is written must be valid before anything is listed for a writer:
     # falling back to the default level here would have a whole edition written at the wrong one
-    fatal = [i for i in kitlib.effective_config(kitlib.load_config(root)[0])[1] if i["fatal"]]
+    config, error = kitlib.load_config(root)
+    if error:
+        out["problems"].append({"code": "config.unreadable", "detail": error})
+        return
+    fatal = [i for i in kitlib.effective_config(config)[1] if i["fatal"]]
     if fatal:
         out["problems"] += [{"code": i["code"], "detail": i["detail"] + " — fix book.config.json; nothing is "
                              "listed for writing until then"} for i in fatal]
         return
-    src0, _ = kitlib.walk_sources(root)                 # a run that stopped between stamp and plan
-    apply_reextractions(root, out, src0, kitlib.source_shas(src0), kitlib.extraction_index(root))
+    sources, unsupported = kitlib.walk_sources(root)
+    shas = kitlib.source_shas(sources)
+    plan = kitlib.normalize_plan(plan_raw)[0]
+    drift, notes = kitlib.chapter_drift(plan, kitlib.extraction_index(root), shas)
+    args = (rewrite, sources, unsupported, shas, drift, notes)
+    if not drift and not plan["renumber_request"]:
+        return apply_plan(root, root, out, *args)
+    # Validate the entire transition, including coverage and open audits, away
+    # from live drafts. Source documents and Office caches stay read-only.
+    state = Path(root, ".book-state")
+    with tempfile.TemporaryDirectory(dir=root, prefix=".book-plan-") as work:
+        stage = Path(work, ".book-state")
+        before = plan_files(state)
+        for rel in before:
+            (stage / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(state / rel, stage / rel)
+        shutil.copyfile(Path(root, "book.config.json"), Path(work, "book.config.json"))
+        result = {"problems": [], "warnings": []}
+        apply_plan(work, root, result, *args)
+        if result["problems"]:
+            out.update(problems=result["problems"], warnings=result["warnings"], renumber_cancelled=True)
+            return
+        commit_plan(state, stage, before, Path(work, "backup"))
+        out.update(result)
+
+
+def apply_plan(root, source_root, out, rewrite, sources, unsupported, shas, drift, drift_notes):
+    apply_reextractions(root, out, sources, shas, kitlib.extraction_index(root))
     plan_raw, _ = kitlib.load_plan(root)
     if isinstance(plan_raw, dict) and REVIEW_KEY in plan_raw:
         # the architect's answer to "does each replaced unit still belong where it is?" — a request
@@ -691,8 +856,6 @@ def do_plan(root, out, rewrite=False):
             out["reviewed"] = done
     # the user renumbered source chapters and the book could not follow at once (the number was
     # still taken): follow as soon as it is free — found from the files, so no run can lose it
-    drift, drift_notes = kitlib.chapter_drift(kitlib.normalize_plan(plan_raw)[0], kitlib.extraction_index(root),
-                                              kitlib.source_shas(src0))
     if drift:
         # a draft left by a chapter that is gone must not be overwritten by the chapter taking its number
         retired = kitlib.retire_drafts(root, kitlib.normalize_plan(plan_raw)[0])
@@ -718,10 +881,9 @@ def do_plan(root, out, rewrite=False):
             return
         plan_raw, _ = kitlib.load_plan(root)
     plan, shape = kitlib.normalize_plan(plan_raw)
-    sources, unsupported = kitlib.walk_sources(root)
     ext_idx = kitlib.extraction_index(root)
-    _, _, stale, _ = kitlib.check_extractions(root, sources, ext_idx, unsupported)
-    kitlib.refresh_unit_sources(root, sources, kitlib.source_shas(sources), ext_idx)
+    _, _, stale, _ = kitlib.check_extractions(source_root, sources, ext_idx, unsupported)
+    kitlib.refresh_unit_sources(root, sources, shas, ext_idx, source_root=source_root)
     problems, warnings, info = kitlib.check_plan(plan)
     ledger, cov_problems, cov_warnings, by_section = kitlib.derive_coverage(
         plan, ext_idx, stale, read_json(coverage_path(root)))
@@ -733,6 +895,8 @@ def do_plan(root, out, rewrite=False):
     if not out["problems"]:
         # a chapter that left the plan takes its drafts along (every level): a chapter that gets
         # the same number later must start without a draft, never on its predecessor's text
+        if not reconcile_pending_audits(root, plan, out):
+            return
         retired = kitlib.retire_drafts(root, plan)
         if retired:
             out["drafts_retired"] = out.get("drafts_retired", []) + retired
@@ -790,6 +954,18 @@ def _next_id(findings):
     return max([int(str(f.get("id", "F0"))[1:]) for f in findings if re.fullmatch(r"F\d+", str(f.get("id", "")))] + [0]) + 1
 
 
+def audit_validation(root, out):
+    """Drafts may be previewed with extraction warnings. Never sign off on missing evidence."""
+    import validate_book
+    problems, warnings, _ = validate_book.run(root, kitlib.resolve_templates(root), write_coverage=False)
+    missing = [w["detail"] for w in warnings if w["code"] == "extraction.error"]
+    if missing:
+        out["problems"].append({"code": "audit.incomplete", "detail": "Unreadable sources. Restore the evidence "
+                                "and update the book before a fresh inspection. Audit parts preserved.",
+                                "extractions": missing})
+    return problems
+
+
 def do_recheck(root, out, n, path, cfg):
     """Apply audit-<n>.part-recheck.json to audit-<n>.json: the auditor reports, the script edits."""
     adir = kitlib.audits_dir(root)
@@ -828,8 +1004,9 @@ def do_recheck(root, out, n, path, cfg):
         out["problems"].append({"code": "audit.snapshot", "detail": "Recheck was not made against this edition. Preserve the batch and recheck the current files."})
         return
     # A prior PASS may refer to a different draft or page. Revalidate the actual files now.
-    import validate_book
-    problems, _, _ = validate_book.run(root, kitlib.resolve_templates(root), write_coverage=False)
+    problems = audit_validation(root, out)
+    if out["problems"]:
+        return
     if problems:
         out["problems"].append({"code": "audit.validation", "detail": "Current edition did not pass validation."})
         out["problems"].extend(problems)
@@ -899,6 +1076,7 @@ def do_recheck(root, out, n, path, cfg):
     report.pop("approved_ids", None)
     report["open"] = {s: sum(1 for f in open_now if f.get("severity") == s) for s in SEVERITIES}
     write_json(rpath, report)
+    kitlib.record_inspections(root, level, replacements)
     os.remove(path)
     out["audit"] = {"report": f".book-state/audits/audit-{n}.json", "status": report["status"], "level": level,
                     "recheck": {"fixed": fixed, "still_open": still, "new": [f"F{nxt + i}" for i in range(len(new))]},
@@ -958,7 +1136,8 @@ def do_merge_audit(root, out, expect, mode, number):
     owners = {f["id"]: _finding_part(f) for f in (prior or {}).get("findings", []) if _open(f)}
     expected = {v if v == "cross" or v.startswith("ch-") else "ch-" + v for v in expect or []}
     plan, _ = kitlib.load_plan(root)
-    chapters = [c["id"] for c in kitlib.normalize_plan(plan)[0]["chapters"]] if plan else []
+    normalized, shape = kitlib.normalize_plan(plan or {})
+    chapters = [c["id"] for c in normalized["chapters"]]
     mode = mode or "scope"
     if mode == "full":
         expected.update("ch-" + cid for cid in chapters)
@@ -1040,6 +1219,11 @@ def do_merge_audit(root, out, expect, mode, number):
         if old.get("level") not in (None, level):
             out.setdefault("other_levels_open", []).append(f"A{mo.group(1)} (level {old.get('level')})")
             continue
+        # Books updated with earlier kits can still have open findings for a deleted page.
+        if old.get("status") == "pending_approval" and chapters and not shape and not kitlib.check_plan(normalized)[0]:
+            removed = retire_missing_targets(old, normalized)
+            if removed:
+                out.setdefault("removed_audit_targets", {})[f"A{mo.group(1)}"] = removed
         for f in old["findings"]:
             if not isinstance(f, dict) or not _open(f):
                 continue
@@ -1095,8 +1279,9 @@ def do_merge_audit(root, out, expect, mode, number):
               "summary": summary, "sourceReads": reads,
               "findings": [dict({"id": f["id"]}, **{k: v for k, v in f.items() if k != "id"}) for f in findings]}
     path = os.path.join(adir, f"audit-{n}.json")
-    import validate_book
-    problems, _, _ = validate_book.run(root, kitlib.resolve_templates(root), write_coverage=False)
+    problems = audit_validation(root, out)
+    if out["problems"]:
+        return
     # An audit may report a problem in the book, but its inspection evidence must be current.
     blocking = [p for p in problems if not findings or p["code"] == "audit.slice"]
     if blocking:
@@ -1107,6 +1292,7 @@ def do_merge_audit(root, out, expect, mode, number):
         out["problems"].append({"code": "audit.snapshot", "detail": "Files changed before publication."})
         return
     write_json(path, report)
+    kitlib.record_inspections(root, level, inspected)
     for old_path, old_report in superseded:
         write_json(old_path, old_report)
     for _, part in parts[n]:

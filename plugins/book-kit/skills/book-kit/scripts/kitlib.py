@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unicodedata
 import zlib
 
@@ -21,7 +22,7 @@ for stream in (sys.stdout, sys.stderr):
     if hasattr(stream, "reconfigure"):
         stream.reconfigure(encoding="utf-8")
 
-KIT_VERSION = "2.1.0"
+KIT_VERSION = "2.1.1"
 TEMPLATE_CONTRACT = "11"
 # Version of the .pptx/.docx pre-extractor. 2 = equations, SmartArt text, shapes wrapped in
 # mc:AlternateContent, text boxes, chart data and line breaks are kept (v11.0 dropped them).
@@ -37,8 +38,10 @@ PLUGIN_TEMPLATES = os.path.join(PLUGIN_ROOT, "templates")
 
 # Both editions share the plan, coverage and supplements. The teaching goal follows the level.
 LEVELS = {
-    1: {"key": "review", "goal": "Prior study. Review and apply each exam concept without reopening the sources."},
-    2: {"key": "study", "goal": "No prior subject knowledge. Build intuition, explain each step and interpret the result."},
+    1: {"key": "review", "goal": "Prior study. Review the complete lesson without reopening sources. "
+                                 "Show how to choose and apply each method, including exceptions."},
+    2: {"key": "study", "goal": "No prior subject knowledge. Teach the complete lesson, including exceptions. "
+                                "Introduce prerequisites, explain each step and interpret the result."},
 }
 DEFAULT_LEVEL = 2
 LEGACY_DRAFT_LEVEL = 2          # drafts written before v11 carry no stamp; v10 wrote level 2
@@ -801,11 +804,34 @@ BREVITY_REASON_RE = re.compile("|".join([
     r"reduce length", r"keep(?:ing)?\b[^.]{0,24}\bshort\b", r"kept short",
     r"save space", r"save tokens", r"token (?:budget|limit|cost)",
     r"word count", r"page limit",
-    r"\blevel[\s-]?1\b", r"review (?:level|edition|mode|summary)", r"summary level",
+    r"too (?:advanced|difficult|hard|complex) for (?:a |the )?(?:beginner|newcomer|novice)",
+    r"(?:ยาก|ซับซ้อน|ลึก|สูง)เกิน(?:ไป)?\s*(?:สำหรับ|ต่อ)?\s*(?:ผู้เริ่ม|มือใหม่|คนเริ่ม|ผู้ไม่มีพื้นฐาน)",
+    r"(?:review|study) (?:level|edition|mode|summary)", r"summary level",
     r"กระชับ", r"ยาวเกิน", r"ลดความยาว",
-    r"เพื่อประหยัด", r"ประหยัดโทเค็น", r"ประหยัดพื้นที่",
-    r"ระดับ\s*1", r"ฉบับทบทวน",
+    r"เพื่อประหยัด", r"ประหยัด\s*(?:โทเค็?น|tokens?|พื้นที่)",
+    r"ฉบับ(?:ทบทวน|เริ่มเรียน|เรียนตั้งแต่พื้นฐาน)",
 ]), re.IGNORECASE)
+EDITION_RE = re.compile(r"(?<![a-z0-9])(?:level[\s-]*|l|ระดับ\s*(?:ที่\s*)?)[12๑๒](?![a-z0-9๐-๙])", re.I)
+OMISSION_CODES = ("covered_elsewhere", "out_of_scope")
+
+
+def questionable_omission(reason):
+    """Flag editorial shortcuts for review without treating a technical term as a decision."""
+    reason = " ".join(reason.split())
+    if BREVITY_REASON_RE.search(reason):
+        return True
+    for marker in EDITION_RE.finditer(reason):
+        before, after = reason[:marker.start()].rstrip().lower(), reason[marker.end():].lstrip().lower()
+        if re.match(r"(?:regulari[sz]ation|norm|cache|penalty|loss)\b", after):
+            continue
+        if not before and not after:
+            return True
+        if (re.search(r"(?:\b(?:for|at|in|because of|skip|omit|only)|เพราะ|เป็น|เกิน|สำหรับ|เฉพาะ|ใน|ตาม|ฉบับ|ตัดออก)$", before)
+                or re.match(r"(?:only\b|edition\b|review\b|ไม่(?:ต้อง|จำเป็น)|เท่านั้น|จึงตัด)", after)):
+            return True
+    return False
+
+
 OMIT_STATES = ("omitted_justified", "administrative", "unresolved")
 VALID_STATES = {"represented", "merged"} | set(OMIT_STATES)
 _REF_RE = re.compile(r"ext:(.+?)#U(\d+)(?:\s*[-–]\s*U?(\d+))?")
@@ -923,8 +949,13 @@ def normalize_plan(plan):
             if not isinstance(e, dict):
                 problems.append({"code": "plan.shape", "detail": f"omitted: {e!r} is not an object"})
                 continue
-            out["omitted"].append({"ref": str(e.get("ref") or ""), "state": str(e.get("state") or "omitted_justified"),
-                                   "reason": str(e.get("reason") or "")})
+            item = {"ref": str(e.get("ref") or ""), "state": str(e.get("state") or "omitted_justified"),
+                    "reason": str(e.get("reason") or ""), "reason_code": str(e.get("reason_code") or "")}
+            if (str(plan.get("planVersion")) == "5" and item["state"] == "omitted_justified"
+                    and not item["reason_code"]):
+                problems.append({"code": "coverage.reason_code",
+                                 "detail": f"{item['ref']}: specify covered_elsewhere or out_of_scope."})
+            out["omitted"].append(item)
     history = plan.get("idHistory")
     for h in history if isinstance(history, list) else []:
         m = h.get("map") if isinstance(h, dict) else None
@@ -1015,7 +1046,8 @@ def derive_coverage(plan, ext_idx, stale=(), legacy=None):
                 continue
             state = entry.get("state")
             if state in OMIT_STATES:
-                omitted.append({"ref": ref, "state": state, "reason": str(entry.get("reason") or "")})
+                omitted.append({"ref": ref, "state": state, "reason": str(entry.get("reason") or ""),
+                                "reason_code": str(entry.get("reason_code") or "")})
                 carried += 1
             elif state == "merged" and entry.get("into") in section_ids:
                 try:
@@ -1037,17 +1069,20 @@ def derive_coverage(plan, ext_idx, stale=(), legacy=None):
             problems.append({"code": "coverage.state", "detail": f"omitted {e['ref']}: invalid state {e['state']!r}"})
             continue
         epath, nums = units_of(e["ref"], where)
-        if e["state"] == "omitted_justified":
-            if not e["reason"].strip():
-                problems.append({"code": "coverage.reason", "detail": f"{e['ref']}: omitted_justified without reason"})
-            elif BREVITY_REASON_RE.search(e["reason"]):
-                warnings.append({"code": "coverage.brevity_reason",
-                                 "detail": f"{e['ref']}: omission reason cites brevity/length/summary level "
-                                           f"({e['reason']!r}) — not a valid justification "
-                                           "(concise but complete; the level never changes coverage); "
-                                           "auditor must judge"})
+        code = e.get("reason_code")
+        if code and (e["state"] != "omitted_justified" or code not in OMISSION_CODES):
+            problems.append({"code": "coverage.reason_code", "detail": f"{e['ref']}: invalid reason_code {code!r}. "
+                             "Use covered_elsewhere or out_of_scope for justified omissions only."})
+        if e["state"] == "omitted_justified" and not e["reason"].strip():
+            problems.append({"code": "coverage.reason", "detail": f"{e['ref']}: omitted_justified without reason"})
+        if questionable_omission(e["reason"]):
+            warnings.append({"code": "coverage.brevity_reason",
+                             "detail": f"{e['ref']}: check whether the omission is based on length, reader level "
+                                       f"or difficulty ({e['reason']!r}). Verify the actual reason and coverage."})
         for n in nums:
             entry = {"state": e["state"]}
+            if code:
+                entry["reason_code"] = code
             if e["reason"].strip():
                 entry["reason"] = e["reason"].strip()
             assign(epath, n, entry, where)
@@ -1103,26 +1138,67 @@ def draft_info(path):
     return info
 
 
-def edited_drafts(root, level):
+def publication(root):
+    """Last successful build per level, independent of replaceable HTML and writer ledgers."""
+    try:
+        data = json.loads(Path(root, ".book-state/publication.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_publication(root, data):
+    path = Path(root, ".book-state/publication.json")
+    content = (json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode()
+    if path.is_file() and path.read_bytes() == content:
+        return
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory, path.name)
+        staged.write_bytes(content)
+        os.replace(staged, path)
+
+
+def pending_review(data, level):
+    ids = _obj(data, f"L{level}").get("pending")
+    return [s for s in ids if isinstance(s, str) and s.isdigit()] if isinstance(ids, list) else []
+
+
+def record_inspections(root, level, inspected):
+    data = publication(root)
+    pending = pending_review(data, level)
+    if pending:
+        data[f"L{level}"]["pending"] = [cid for cid in pending if "ch-" + cid not in inspected]
+        save_publication(root, data)
+
+
+def edited_drafts(root, level, *, for_scan=False):
     """Chapters whose draft no longer is the file its page was built from. Nothing may edit a draft
     while an audit or a recheck runs, so at merge time this means an agent overstepped. Only pages
-    built at `level` can tell: a book built at another level says nothing about these drafts."""
+    built at `level` can tell during a merge. Scans use the last publication of this level
+    even when HTML is missing. Legacy books without either record need a cautious review."""
     out = []
+    hashes = _obj(_obj(publication(root), f"L{level}"), "drafts") if for_scan else {}
     plan, _ = load_plan(root)
     for ch in normalize_plan(plan)[0]["chapters"] if plan else []:
         if not re.fullmatch(r"\d+", ch["id"]) or not PAGE_RE.fullmatch(ch["page"]):
+            continue
+        if for_scan and hashes:
+            info = draft_info(draft_path(root, ch["id"], level))
+            if info["exists"] and info["sha"] != hashes.get(ch["id"]):
+                out.append(ch)
             continue
         try:
             with open(os.path.join(root, "book", ch["page"] or f"ch-{ch['id']}.html"), "r", encoding="utf-8", errors="replace") as f:
                 head = f.read(2500)
         except OSError:
-            continue
+            head = ""
         built = re.search(r'<html[^>]*\bdata-level="(\d+)"', head)
         mo = re.search(r'name="book-kit:draft-sha" content="([0-9a-f]{64})"', head)
-        if not built or int(built.group(1)) != level:
+        if built and int(built.group(1)) != level and not for_scan:
             continue
         info = draft_info(draft_path(root, ch["id"], level))
-        if mo and info["exists"] and info["sha"] != mo.group(1):
+        if info["exists"] and ((built and mo and info["sha"] != mo.group(1))
+                              or (for_scan and (not built or not mo or int(built.group(1)) != level))):
             out.append(ch)
     return out
 
@@ -1715,11 +1791,16 @@ def digest_json(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def audit_snapshot(root, level, inputs=None):
-    """Bind the pre-read audit and each recheck to editorial inputs and actual published files."""
+def published_hashes(root):
     book = Path(root) / "book"
     paths = list(book.glob("*.html")) + list((book / "assets").rglob("*"))
-    published = {p.relative_to(book).as_posix(): file_sha256(p) for p in paths if p.is_file()}
+    return {p.relative_to(book).as_posix(): file_sha256(p) for p in paths if p.is_file()}
+
+
+def audit_snapshot(root, level, inputs=None, *, published=None):
+    """Bind the pre-read audit and each recheck to editorial inputs and actual published files."""
+    if published is None:
+        published = published_hashes(root)
     slices = Path(root, ".book-state/plan/slices")
     evidence = {p.name: file_sha256(p) for p in slices.glob("ch-*.json") if p.is_file()}
     return digest_json([level, audit_inputs(root, level) if inputs is None else inputs, published, evidence])
@@ -1921,7 +2002,7 @@ def audit_overview(root, level):
 
 def norm_text(s):
     """Lower-cased text with every run of punctuation/space collapsed to one space — the form in
-    which a unit's key terms are looked up in a chapter."""
+    which a unit's key terms are looked up in its section."""
     out = []
     for ch in unicodedata.normalize("NFKC", s or "").lower():
         out.append(ch if (ch.isalnum() or unicodedata.category(ch).startswith("M")) else " ")
@@ -2064,7 +2145,7 @@ def extraction_path_for(rel, taken=()):
     is extracted again lands on the path the plan already references:
     sources/ch2/2.1 deck.pptx -> ch2/2.1-deck.pptx.md   (Markdown/text sources drop the extension).
 
-    taken: extraction paths that already belong to another source. Two sources must never share a
+    taken: case-folded extraction paths that already belong to another source. Two sources must never share a
     path (the second analyst would overwrite the first), so a clash is resolved here: first by
     keeping the extension (2.1-notes.txt.md), then by the sub-folders (lecture-slides.pdf.md),
     then by a counter."""
@@ -2081,10 +2162,10 @@ def extraction_path_for(rel, taken=()):
     candidates = [base] + ([f"{sub}-{base}"] if sub else []) + [full] + ([f"{sub}-{full}"] if sub else [])
     for cand in candidates:
         path = f"{folder}/{cand}.md"
-        if path not in taken:
+        if path.casefold() not in taken:
             return path
     i = 2
-    while f"{folder}/{full}-{i}.md" in taken:
+    while f"{folder}/{full}-{i}.md".casefold() in taken:
         i += 1
     return f"{folder}/{full}-{i}.md"
 
@@ -2160,7 +2241,7 @@ def _unit_range(unit, kind):
     return min(nums), max(nums)
 
 
-def refresh_unit_sources(root, sources, shas, ext_idx):
+def refresh_unit_sources(root, sources, shas, ext_idx, *, source_root=None):
     """Record, for every extraction that is current with its source, what each unit was read from
     and a digest of what it says. Entries of extractions that wait for a re-extraction are kept —
     they are what the new version is compared with. Zero tokens; called by sync_state.py."""
@@ -2176,7 +2257,7 @@ def refresh_unit_sources(root, sources, shas, ext_idx):
         old = store.get(epath)
         if old and old.get("sha256") == e["sha256"] and old.get("fp") == fp and old.get("v") == UNIT_SOURCES_VERSION:
             continue
-        kind, blocks, _ = source_blocks(root, src, e["sha256"])
+        kind, blocks, _ = source_blocks(source_root or root, src, e["sha256"])
         units = {}
         for n, u in e["units"].items():
             r = _unit_range(u, kind) if kind else None
@@ -2330,7 +2411,9 @@ def extraction_needs(root, sources, shas, ext_idx):
     for epath, e in sorted(ext_idx.items()):
         if e["source"] and e["source"] not in shas and epath not in moving:
             out["stale"].append(epath)
-    taken = set(ext_idx)                    # extraction paths in use: no two sources may share one
+    # Keep the original spelling for existing references. Reserve new paths portably,
+    # including a second analyst's assignment in the same scan on Windows.
+    taken = {p.casefold() for p in ext_idx}
     unit_store = load_unit_sources(root)
     for rel in sorted(sources):
         ext = os.path.splitext(rel)[1].lower()
@@ -2375,7 +2458,7 @@ def extraction_needs(root, sources, shas, ext_idx):
             reason = "office_recovered" if ext in OFFICE_EXT else "long_lines"
         if reason:
             epath = e["rel"] if e else extraction_path_for(rel, taken)
-            taken.add(epath)
+            taken.add(epath.casefold())
             lesson, conflict = lesson_path(rel)
             item = {"path": rel, "read_id": sha, "reason": reason, "chapter": lesson.split(".")[0] if lesson else None,
                     "extraction": ".book-state/extractions/" + epath}
@@ -2578,8 +2661,9 @@ def chapter_slices(plan_raw, plan, info, by_section, ext_idx, cfg, write):
                     row["priority"] = u["priority"]
                 if u["keys"]:
                     row["keys"] = u["keys"]
-                if "procedure" in u["flags"]:
-                    row["procedure"] = True
+                for flag in ("procedure", "abstract"):
+                    if flag in u["flags"]:
+                        row[flag] = True
                 rows.append(row)
                 p = ".book-state/extractions/" + epath
                 if p not in paths:

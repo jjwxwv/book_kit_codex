@@ -2,6 +2,12 @@
 
 ## Audit
 
+If the scan reports `plan_error` or `audit.snapshot_error`, report why the current edition cannot be verified and stop. Keep the previous report as history. For updates include chapters left in `audit.review_chapters` after a successful render. A partial audit clears only the chapters it actually inspected.
+
+Before an audit or recheck, check `extraction_errors`, `audit.incomplete_sources` and validation warnings. If a source has `extraction.error` or the merge returns `audit.incomplete`, report the unreadable sources and stop. Preserve the parts and open findings. Request a readable replacement or export, then update and inspect the new snapshot when requested.
+
+Previously reported findings marked `target_removed` remain in history. A `retired` report has no remaining targets. Never report those findings as fixed or apply them to a reused number. For a cross-book finding whose targets changed, recheck the surviving locations. If an approved batch loses a target, report `audit.stale` and ask how to resolve the outstanding batch before continuing.
+
 For an audit-only request run `scan_sources.py --status --no-migrate`. Require a plan and `level.book_exists`. Report pending extraction, state, replan, level drift, `render.required` or drafts and stop if the book is stale. Run `validate_book.py --no-migrate`. On failure report the problems and ask whether to update. Never repair in this mode. For an audit following a build use the successful validation and committed scan.
 
 A missing or outdated chapter slice (`audit.slice`) invalidates the evidence. In audit-only mode stop and report it. An update regenerates slices with `sync_state.py --plan` and validates the rebuilt book before a fresh inspection.

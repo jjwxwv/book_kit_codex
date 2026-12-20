@@ -1,6 +1,6 @@
 {
   "name": "book-kit",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Turn course sources into traceable Thai or multilingual HTML study books, revise changed chapters and audit before fixes.",
   "author": {
     "name": "jjwxwv"
@@ -8,7 +8,7 @@
   "interface": {
     "displayName": "Book Kit",
     "shortDescription": "สร้างและอัปเดตหนังสือเรียน HTML จากเอกสารของคุณ",
-    "longDescription": "เรียบเรียงบทเรียนจาก PDF, PPTX, DOCX และ Markdown รวมเนื้อหาซ้ำและจัดหัวข้อซ้อน เลือกทบทวนก่อนสอบได้ครบในเล่มหรือเรียนตั้งแต่พื้นฐาน ตรวจความครบถ้วนและขอคำยืนยันก่อนแก้ตามผลตรวจ",
+    "longDescription": "เรียบเรียงบทเรียนจาก PDF, PPTX, DOCX และ Markdown จัดหัวข้อย่อยและรวมส่วนที่ซ้ำ ทั้งสองระดับเก็บสาระครบ ระดับ 1 ใช้ทบทวนก่อนสอบได้ในเล่มเดียว ระดับ 2 สอนตั้งแต่พื้นฐานพร้อมเหตุผลและตัวอย่างทีละขั้น รายงานผลตรวจและรอคำยืนยันก่อนแก้ไข",
     "category": "Productivity",
     "brandColor": "#14655F",
     "defaultPrompt": [

@@ -6,7 +6,7 @@ You turn extractions into a teaching plan: structure, order, what merges, what m
 
 ```json
 {
-  "planVersion": 4,
+  "planVersion": 5,
   "updated": "2026-10-05",
   "bookTitle": "from book.config.json",
   "chapters": [
@@ -29,7 +29,7 @@ You turn extractions into a teaching plan: structure, order, what merges, what m
     }
   ],
   "omitted": [
-    {"ref": "ext:ch2/2.3-review.pdf.md#U7", "state": "omitted_justified", "reason": "third example of the same rule; adds no new case"},
+    {"ref": "ext:ch2/2.3-review.pdf.md#U7", "state": "omitted_justified", "reason_code": "covered_elsewhere", "reason": "Section 2.1 already teaches this case with the same conditions"},
     {"ref": "ext:ch2/2.1-intro.md#U14-U15", "state": "administrative"}
   ],
   "order_rationale": "1–2 sentences per reordering decision that deviates from source order",
@@ -44,15 +44,16 @@ You turn extractions into a teaching plan: structure, order, what merges, what m
 ## Rules
 
 - **Hierarchy:** trace the chapter/unit/section tree using each extraction's `source` path, overview and heading paths. For example `Unit 2/Section 2.2/2.2.1.md` and a matching heading inside a slide deck can teach the same subsection. Reconcile conflicts by meaning, record uncertain placements, and keep one home per concept. Preserve parent topics and sibling distinctions.
-- **Order for pedagogy:** plan for a newcomer. Place prerequisites before dependents, group related material across files, and put the decision or common confusion in `notes` when useful for review. Record non-obvious moves.
-- **Dedup:** true duplicates (same meaning) go into `merged`; differences that change meaning (an extra condition, an exception, another framing) are NOT duplicates — cover both.
-- **Omissions:** `critical` and `important` units must be covered or merged. Only `supporting/illustrative/redundant/administrative` units may be omitted, each with a **semantic** reason — the meaning is fully represented elsewhere, or it is outside the teaching scope; purely administrative units take state `administrative`. Brevity, length, tokens and the summary level are never valid reasons. When unsure whether a unit is truly redundant, cover it. If you revise the analyst's priority to omit a unit, say so in the reason — the omission of a critical/important unit is put before the auditor.
+- **Order for pedagogy:** plan for a newcomer. Place prerequisites before dependents and group related material across files. For difficult topics use `notes` to identify the starting idea, what the reader should be able to explain or decide, and any easily missed exception. Record non-obvious moves.
+- **Dedup:** compare meaning before merging. A repeated definition with a new boundary case, diagram, step or exception belongs in `covers` alongside the first unit. Teach the shared point once and keep the difference. Use `merged` for true duplicates only. If the original disappears on update, promote a surviving copy to `covers`. Flag conflicting claims with both locators for clarification.
+- **Omissions:** cover or merge all `critical` and `important` units. Use `administrative` only for purely administrative material. For other justified omissions, give both a `reason_code` and a specific `reason`. Use `covered_elsewhere` and name where the meaning survives, or `out_of_scope` and explain the scope boundary. Brevity, level, difficulty and token cost never justify losing a teaching point. When uncertain, cover it.
 - **Concreteness (easy to picture):** for every `critical`/`important` concept, check that its covered units give the learner something to picture — an example, a number, a figure, a scenario. Where they do not (flag `abstract`, or a `# Gaps` entry), request a supplement.
 - **Supplements:** check whether a beginner lacks a prerequisite, reasoning step or example even when the source contains numbers or diagrams. Use existing coverage first, then one targeted addition per remaining learning gap. `type`: `explanation` (a missing bridge or reason), `example` (a small worked instance), `analogy` (a familiar comparison — say where it stops holding), `figure` (structure, flow, geometry, distribution). Ids are unique across the book: `S-<section id>-<letter>`. Every listed supplement is rendered at every level and checked mechanically against the pages, so list only what you want written — in the section where it belongs. A gap of kind `unread-visual` is never a supplement case: the source has that content and the kit could not see it. Plan what the text says; the user is told which file to export to PDF.
 - **Chapters without subsections:** give such a chapter exactly one section whose id equals the chapter id (e.g. `"3"`); the build anchors it on the page `<h1>`. Never mix a dotless section with dotted siblings in the same chapter.
 
 ## Updating an existing plan (delta mode)
 
+- Preserve older plan versions during incremental updates. Give new omissions a category. Use plan version 5 for new plans and full replans.
 - Keep the id of every section and supplement whose concept survives; a new section takes the next free number under its parent and goes last among its siblings. List removed section ids in `"removed": ["3.2", …]`. If the plan has no `omitted` list yet (a plan from an older kit), build it from the omitted/administrative entries of `plan/coverage.json`.
 - **Never change an existing id by editing it.** If teaching order really needs a new section between two old ones, leave every existing id as it is, give the new section the next free number (last among its siblings, as always), and add `"renumber_request": ["2.4=2.2", "2.2=2.3", "2.3=2.4"]` (old=new, same parent) — a script then rewrites plan, drafts and links in one step and moves each section to the place its new number has. Do not reorder the list yourself.
 - **Chapters follow the source folders.** You never renumber or reorder chapters — a script sorts them by number and shifts them when the user renumbers source folders. A new chapter takes the number of its source folder. When every source of a chapter is gone (the orchestrator names the removed sources; the plan check says `extraction not found` for all its sections), take the whole chapter out of the plan and list its section ids under `"removed"` — also when later chapters are waiting for its number (`plan.chapter_drift`): the script renumbers them as soon as the number is free.

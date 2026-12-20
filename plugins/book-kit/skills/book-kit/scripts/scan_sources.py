@@ -115,8 +115,10 @@ def main():
     # state: what has to be read, remapped, deleted
     ext_idx = kitlib.extraction_index(root)
     needs = kitlib.extraction_needs(root, sources, shas, ext_idx)
-    plan_raw, _ = kitlib.load_plan(root)
-    plan, _ = kitlib.normalize_plan(plan_raw) if plan_raw is not None else ({"chapters": [], "omitted": [],
+    plan_raw, plan_error = kitlib.load_plan(root)
+    if plan_error and os.path.exists(kitlib.plan_path(root)):
+        out["plan_error"] = plan_error
+    plan, shape = kitlib.normalize_plan(plan_raw) if plan_raw is not None else ({"chapters": [], "omitted": [],
                                                                             "has_omitted": False}, [])
     if needs["refresh"]:
         out["office"] = {"refresh": needs["refresh"],
@@ -204,32 +206,60 @@ def main():
     except OSError:
         pass
     out["level"] = lv
+    published = None
     if lv["book_exists"]:
         try:
             data = kitlib.book_metadata(os.path.join(root, "book"))
+            published = kitlib.published_hashes(root)
+            pages, assets = data.get("pageHashes"), data.get("assetHashes")
             if (data.get("renderSignature") != kitlib.render_signature(cfg, kitlib.resolve_templates(root))
                     or (data.get("pages"), data.get("sections")) != kitlib.navigation(plan)):
                 out["render"] = {"required": True, "reason": "Settings, templates or navigation changed. Rebuild the HTML."}
+            elif (not isinstance(pages, dict) or set(pages) != {"index.html", *(ch["page"] for ch in plan["chapters"])}
+                  or not isinstance(assets, dict) or not {"assets/style.css", "assets/theme.css", "assets/app.js"} <= assets.keys()):
+                out["render"] = {"required": True, "reason": "Incomplete output manifest. Rebuild the HTML."}
+            else:
+                damaged = sorted(name for manifest in (pages, assets) for name, sha in manifest.items()
+                                 if name not in published or published[name] != sha)
+                if damaged:
+                    out["render"] = {"required": True, "reason": "Missing or changed output. Rebuild the HTML.",
+                                     "files": damaged}
         except (OSError, ValueError, KeyError, TypeError):
             out["render"] = {"required": True, "reason": "Missing or invalid book metadata."}
-        changed = [ch["id"] for ch in kitlib.edited_drafts(root, level)]
+    elif plan_raw is not None:
+        out["render"] = {"required": True, "reason": "Missing book/index.html. Build the HTML.", "files": ["index.html"]}
+    if plan_raw is not None:
+        changed = [ch["id"] for ch in kitlib.edited_drafts(root, level, for_scan=True)]
         if changed:
             render = out.setdefault("render", {"required": True, "reason": "Drafts differ from published pages."})
             render["review_chapters"] = changed
-
     audit = kitlib.audit_overview(root, level)
-    if plan_raw is not None and not cfg_error and not any(i["fatal"] for i in issues):
+    pending = kitlib.pending_review(kitlib.publication(root), level)
+    if pending:
+        audit["review_chapters"] = [cid for cid in out["chapters"] if cid in pending]
+    blocked = cfg_error or next((i["detail"] for i in issues if i["fatal"]), None) or plan_error
+    if shape:
+        out["plan_error"] = shape[0]["detail"]
+        blocked = blocked or out["plan_error"]
+    if not blocked:
         try:
-            out["audit_snapshot"] = kitlib.audit_snapshot(root, level)
-            if audit.get("latest"):
-                _, previous = kitlib.audit_latest(root, level)
-                if previous and previous.get("snapshot") != out["audit_snapshot"]:
-                    audit["previous_status"] = audit.get("status")
-                    audit["stale"] = True
-                    if audit.get("status") in ("clean", "applied"):
-                        audit["status"] = "stale"
+            out["audit_snapshot"] = kitlib.audit_snapshot(root, level, published=published)
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            audit["snapshot_error"] = str(exc)
+            blocked = str(exc)
+    if audit.get("latest"):
+        _, previous = kitlib.audit_latest(root, level)
+        if blocked or (previous and previous.get("snapshot") != out.get("audit_snapshot")):
+            audit["previous_status"] = audit.get("status")
+            audit["stale"] = True
+            if audit.get("status") in ("clean", "applied"):
+                audit["status"] = "stale"
+    if blocked and (audit.get("latest") or cfg_error or not plan_error or out.get("plan_error")):
+        audit["snapshot_error"] = blocked
+    if needs["errors"]:
+        audit["incomplete_sources"] = needs["errors"]
+        if audit.get("status") in ("clean", "applied"):
+            audit["previous_status"] = audit["status"]
+            audit["status"] = "incomplete"
     folder = kitlib.audits_dir(root)
     if os.path.isdir(folder):
         pending = sorted(name for name in os.listdir(folder) if re.fullmatch(r"audit-\d+\.part-[\w.-]+\.json", name))
@@ -246,7 +276,8 @@ def main():
         number, report = kitlib.audit_latest(root, level)
         batches = report.get("batches", 0)
         audit["approval"] = {"batches": batches, "max_batches": cfg["audit"]["max_fix_batches"]}
-        if report["status"] == "pending_approval" and not audit.get("stale") and batches < cfg["audit"]["max_fix_batches"]:
+        if (report["status"] == "pending_approval" and not audit.get("stale") and not needs["errors"]
+                and batches < cfg["audit"]["max_fix_batches"]):
             audit["approval"]["reference"] = kitlib.approval_ref(number, report)
         if report["status"] == "approved":
             audit["approval"]["scope"] = report.get("approved_ids", [])

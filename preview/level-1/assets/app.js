@@ -14,6 +14,21 @@
   }
   // Import earlier shared progress once, into the first edition opened after updating.
   try {
+    // An old title-based key can belong to more than one book. Only the first
+    // upgraded copy opened by this reader can claim that history.
+    if (BOOK.legacySlug && BOOK.legacySlug !== BOOK.slug) {
+      var previous = "hbk:" + BOOK.legacySlug + ":";
+      if (!localStorage.getItem(previous + "migratedTo")) {
+        localStorage.setItem(previous + "migratedTo", BOOK.slug);
+        ["", "L1:", "L2:"].forEach(function (prefix) {
+          ["read", "last", "idEpoch", "readTitles"].forEach(function (name) {
+            var value = localStorage.getItem(previous + prefix + name);
+            if (value !== null && localStorage.getItem(KEY + prefix + name) === null)
+              localStorage.setItem(KEY + prefix + name, value);
+          });
+        });
+      }
+    }
     ["read", "last", "idEpoch"].forEach(function (k) {
       var old = localStorage.getItem(KEY + k);
       if (old !== null && localStorage.getItem(storageKey(k)) === null) localStorage.setItem(storageKey(k), old);

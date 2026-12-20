@@ -206,7 +206,7 @@ def t_build_level2():
     s = scan(root)
     check("scan: diff + config + level blocks", s["summary"]["added"] == 6 and s["config"]["level"] == 2
           and s["config"]["level_name"] == "study" and s["level"]["write_full"] == []
-          and s["level"]["write_delta"] == {} and s["kit"] == "2.1.0", s)
+          and s["level"]["write_delta"] == {} and s["kit"] == "2.1.1", s)
     check("scan: nothing has to be read when every source has a current extraction (resume without re-reading)",
           s["extract"] == [] and "state" not in s and "stamp" not in s, s.get("extract"))
     rc, b = build(root)
@@ -1083,7 +1083,8 @@ def t_audit_merge():
     build(root)
     adir = os.path.join(root, ".book-state", "audits")
     check("audit: the scan names the next audit number and a per-chapter spot-check budget",
-          scan(root)["audit"] == {"latest": 0, "next": 1, "spot_checks": {"1": 3, "2": 3, "3": 2, "4": 2}}, scan(root)["audit"])
+          scan(root)["audit"] == {"latest": 0, "next": 1, "review_chapters": ["1", "2", "3", "4"],
+                                  "spot_checks": {"1": 3, "2": 3, "3": 2, "4": 2}}, scan(root)["audit"])
     write(os.path.join(adir, "audit-1.part-ch-1.json"), json.dumps({"mode": "chapter", "chapter": "1", "level": 2, "findings": []}))
     write(os.path.join(adir, "audit-1.part-ch-2.json"), json.dumps({"mode": "chapter", "chapter": "2", "level": 2, "sourceReads": [
         {"file": "sources/ch2/2.2 dispersion.md", "loc": "§7", "why": "sample a critical formula"}], "findings": [
@@ -2127,7 +2128,7 @@ def t_static_contract():
     manifest = json.loads((home / ".codex-plugin/plugin.json").read_text("utf8"))
     import kitlib
     check("Codex: local marketplace -> manifest -> skill", (Path(REPO) / entry["source"]["path"]).resolve() == home
-          and manifest["name"] == entry["name"] == "book-kit" and manifest["version"] == kitlib.KIT_VERSION == "2.1.0"
+          and manifest["name"] == entry["name"] == "book-kit" and manifest["version"] == kitlib.KIT_VERSION == "2.1.1"
           and (home / manifest["skills"] / "book-kit/SKILL.md").is_file())
     skill = Path(SKILL)
     prompts = [skill / "SKILL.md", *sorted((skill / "references").glob("*.md"))]
@@ -2475,6 +2476,23 @@ def t_browser(root, renumbered):
         pg.goto(base + "/index.html")
         resume = pg.locator("#resume-link")
         assert resume.is_visible() and resume.get_attribute("href").endswith("#sec-4-2")
+        other = project("browser-same-title")
+        assert build(other)[0] == 0
+        other_page = ctx.new_page()
+        other_page.goto(Path(other, "book/index.html").as_uri())
+        check("browser: independent books with identical titles cannot share Continue reading",
+              not other_page.locator("#resume-link").is_visible() and not other_page.locator(".agenda-secs a.read").count())
+        # Simulate two pre-upgrade books which once shared one title-derived key.
+        pg.evaluate("""() => localStorage.setItem('hbk:old-title:L2:last',
+            JSON.stringify({href: 'ch-4.html#sec-4-2', id: '4.2'}))""")
+        for i in (1, 2):
+            legacy = project(f"browser-old-title-{i}")
+            write(page(legacy, "assets/book-data.js"), 'window.BOOK = {"slug":"old-title"};')
+            assert build(legacy)[0] == 0
+            other_page.goto(Path(legacy, "book/index.html").as_uri())
+            check(f"browser: legacy progress belongs only to the first upgraded book ({i})",
+                  other_page.locator("#resume-link").is_visible() == (i == 1))
+        other_page.close()
         set_config(root, level=1)
         copy_drafts(root, 1)
         sync(root, "--plan")
@@ -3258,7 +3276,308 @@ def t_210_review():
     check("U3: recall label must agree with a valid destination", "level.recall_link" in codes(validate(root)[1], "warnings"))
 
 
+def t_211():
+    """Both editions teach every assigned unit in its own section."""
+    from pathlib import Path
+    for level in (1, 2):
+        root = project(f"211-coverage-{level}", level)
+        path = draft(root, "2", level)
+        edit(path, "(median)", "(med.)")
+        edit(path, "(mode)", "(model)")
+        edit(path, '<div class="callout summary">', '<div class="callout summary"><p>median</p>')
+        edit(path, '<h3 id="sec-2-2-1">', '<ol><li> </li></ol><h3 id="sec-2-2-1">')
+        edit(draft(root, "4", level), '<p class="where">', '<p class="where"> </p><p>')
+        edit(path, ' data-supplement="S-2.2.2.1-a"', '')
+        edit(path, '<div class="callout summary">', '<div class="callout summary" data-supplement="S-2.2.2.1-a">')
+        edit(extraction(root, "ch2/2.2-dispersion.md"), "- visual: none", "- visual: none\n- flags: procedure")
+        edit(extraction(root, "ch2/2.3-review.md"), "- visual: none", "- visual: none\n- flags: abstract | procedure")
+        rc, result = build(root)
+        check(f"2.1.1 L{level}: evidence warnings leave publication and review separate", rc == 0, result)
+        rc, report = validate(root)
+        warnings = {w["code"]: w["detail"] for w in report["warnings"]}
+        keys = warnings.get("content.key_missing", "")
+        check(f"2.1.1 L{level}: summary-only keys and substrings cannot mask missing section terms",
+              rc == 0 and "'median'" in keys and "'mode'" in keys and "section 2.1" in keys, warnings)
+        steps = warnings.get("level.steps_missing", "")
+        check(f"2.1.1 L{level}: empty lists and child procedures cannot stand in for parent or merged steps",
+              "section 2.2)" in steps and "section 2.1)" in steps and "section 2.2.1)" not in steps, warnings)
+        check(f"2.1.1 L{level}: empty symbol definitions and supplements in the summary need review",
+              "formula.where_missing" in warnings and "supplement.misplaced" in warnings, warnings)
+        brief = json.loads(read(Path(root, ".book-state/plan/slices/ch-2.json")))
+        merged = [u for u in brief["units"]["2.1"] if u["state"] == "merged"]
+        check(f"2.1.1 L{level}: the brief keeps merged teaching flags",
+              len(merged) == 1 and merged[0].get("abstract") and merged[0].get("procedure"), merged)
+
+    root = project("211-omissions")
+    plan = load_plan(root)
+    section(plan, "1")["covers"] = ["ext:ch1/1-intro.md#U1"]
+    reasons = ["skip for level 2", "เกินระดับ 2 สำหรับผู้เริ่มต้น", "ประหยัดโทเคน", "L2 only",
+               "same example as U1 at level 20"]
+    plan["omitted"] = [{"ref": f"ext:ch1/1-intro.md#U{n}", "state": "omitted_justified", "reason": reason}
+                       for n, reason in enumerate(reasons, 2)]
+    save_plan(root, plan)
+    build(root)
+    rc, report = validate(root)
+    flagged = [w["detail"].split(": ")[0] for w in report["warnings"] if w["code"] == "coverage.brevity_reason"]
+    check("2.1.1: neither beginner status nor token savings justify cutting coverage",
+          rc == 0 and flagged == [f"ext:ch1/1-intro.md#U{n}" for n in range(2, 6)], flagged)
+
+    root = project("211-merged")
+    plan = load_plan(root)
+    s = section(plan, "2.1")
+    s["merged"] += s["covers"]
+    s["covers"] = []
+    save_plan(root, plan)
+    path = draft(root, "2")
+    write(path, re.sub(r'(<h2 id="sec-2-1">.*?</h2>).*?(?=<h2 id="sec-2-2">)', r'\1\n', read(path), flags=re.S))
+    rc, result = rejected_candidate(root)
+    check("2.1.1: even merged-only evidence needs a real explanation", "draft.section_empty" in codes(result), result)
+
+
+def t_211_readiness():
+    """Reproduce the deployment review against actual project folders."""
+    from pathlib import Path
+
+    def inspect(root, number, issues=None):
+        status = scan(root)
+        for label in [*status["chapters"], "cross"]:
+            part = "cross" if label == "cross" else f"ch-{label}"
+            data = dict(mode="cross" if label == "cross" else "chapter", level=status["config"]["level"],
+                        snapshot=status["audit_snapshot"], findings=(issues or {}).get(label, []))
+            if label != "cross":
+                data["chapter"] = label
+            save = Path(root, f".book-state/audits/audit-{number}.part-{part}.json")
+            write(save, json.dumps(data))
+        return sync(root, "--merge-audit", "--mode", "full", "--audit", str(number))
+
+    def finding(location):
+        return dict(type="clarity", severity="major", location=location, description="Verify the example")
+
+    for level in (1, 2):
+        root = project(f"resume-damage-{level}", level)
+        assert build(root)[0] == 0 and inspect(root, 1)[0] == 0
+        edit(draft(root, "4", level), "</p>", " updated</p>")
+        for name in ("index.html", "ch-4.html"):
+            path = Path(page(root, name))
+            original = path.read_bytes()
+            path.unlink()
+            status = scan(root)
+            check(f"recovery L{level}: missing {name} preserves changed chapter scope",
+                  status["render"].get("review_chapters") == ["4"] and status["render"]["required"], status)
+            if name == "index.html":
+                path.write_bytes(original)
+        assert sync(root, "--plan")[1]["write"] == {}
+        assert build(root)[0] == 0 and validate(root)[0] == 0
+        check(f"recovery L{level}: unfinished review survives rebuild and resume",
+              " updated</p>" in read(path) and build(root)[0] == 0 and scan(root)["audit"].get("review_chapters") == ["4"])
+        check(f"recovery L{level}: inspecting the new publication clears the pending review",
+              inspect(root, 2)[0] == 0 and not scan(root)["audit"].get("review_chapters"))
+
+    root = project("unverifiable-status")
+    assert build(root)[0] == 0 and inspect(root, 1)[0] == 0
+    for name in (".book-state/plan/book-plan.json", "book.config.json"):
+        path = Path(root, name)
+        original = path.read_bytes()
+        write(path, "{")
+        result = scan(root)
+        audit = result["audit"]
+        check("recovery: unreadable " + name + " cannot display a current clean verdict",
+              "audit_snapshot" not in result and audit.get("snapshot_error") and audit.get("stale")
+              and audit["status"] == "stale" and audit.get("previous_status") == "clean"
+              and (result.get("plan_error") or result["config"].get("issues"))
+              and sync(root, "--plan")[0] == 1, result)
+        path.write_bytes(original)
+    check("recovery: restoring original inputs restores the matching verdict", scan(root)["audit"]["status"] == "clean")
+    assert inspect(root, 2, {"4": [finding("ch-4.html#sec-4-1")]})[0] == 0
+    Path(plan_path(root)).unlink()
+    audit = scan(root)["audit"]
+    check("recovery: a missing plan with open findings disables approval",
+          audit.get("stale") and audit["open"] == 1 and "reference" not in audit["approval"], audit)
+
+    root = project("reader-key")
+    other = project("reader-key-other")
+    assert build(root)[0] == 0 and build(other)[0] == 0
+    slug = book_data(root)["slug"]
+    check("reader: identical titles use separate keys", slug != book_data(other)["slug"])
+    set_config(root, title="Revised title")
+    Path(page(root, "assets/book-data.js")).unlink()
+    check("reader: title change and metadata recovery retain progress",
+          build(root)[0] == 0 and book_data(root)["slug"] == slug)
+    set_config(root, slug="personal-book")
+    check("reader: explicit slug remains supported", build(root)[0] == 0 and book_data(root)["slug"] == "personal-book")
+
+    root = project("ready-unreadable")
+    src = "sources/ch5/5 broken.pdf"
+    write(Path(root, src), "not a readable PDF")
+    note = Path(root, scan(root)["extract"][0]["extraction"])
+    write(note, f'---\nsource: {src}\nchapter: "5"\n---\n\n# Error\nUnreadable PDF\n')
+    assert sync(root, "--stamp")[0] == 0 and sync(root, "--plan")[0] == 0
+    assert build(root)[0] == 0
+    rc, result = inspect(root, 1)
+    audits = Path(root, ".book-state/audits")
+    check("readiness: an unreadable source outside all slices blocks a clean audit and preserves parts",
+          rc == 1 and "audit.incomplete" in codes(result) and not (audits / "audit-1.json").exists()
+          and (audits / "audit-1.part-cross.json").exists()
+          and scan(root)["audit"]["incomplete_sources"] == [src], result)
+    write(audits / "audit-1.json", json.dumps(dict(id="A1", level=2, status="clean", findings=[],
+                                                 snapshot=scan(root)["audit_snapshot"])))
+    check("readiness: older clean verdicts cannot conceal an extraction error",
+          scan(root)["audit"]["status"] == "incomplete")
+    Path(root, src).unlink()
+    assert sync(root, "--sources")[0] == 0 and sync(root, "--plan")[0] == 0 and build(root)[0] == 0
+    check("readiness: a fresh inspection can pass after the error is resolved",
+          inspect(root, 2)[1]["audit"]["status"] == "clean")
+
+    root = project("ready-recheck")
+    issue = dict(finding("ch-2.html#sec-2-1"), type="extraction", source="sources/ch2/2.1 central.md l.1")
+    assert build(root)[0] == 0 and inspect(root, 1, {"2": [issue]})[0] == 0
+    user_decision(root, "apply-fixes A1-B1 F1")
+    assert sync(root, "--set-audit", "approved", "--confirm", "A1-B1")[0] == 0
+    note = Path(extraction(root, "ch2/2.1-central.md"))
+    write(note, read(note) + "\n# Error\nUnreadable fragment\n")
+    rc, result = recheck(root, 1, "fixed")
+    check("readiness: a recheck cannot close a finding with incomplete evidence",
+          rc == 1 and "audit.incomplete" in codes(result) and scan(root)["audit"]["status"] == "approved", result)
+
+    root = project("ready-names")
+    for i, name in enumerate(("Notes.md", "notes.md"), 1):
+        write(Path(root, f"sources/Unit 2/Section 2.{i}/{name}"), f"lesson {i}")
+    rows = scan(root)["extract"]
+    check("readiness: concurrent assignments use distinct paths even on case-insensitive disks",
+          len(rows) == 2 and len({r["extraction"].casefold() for r in rows}) == 2, rows)
+    for row in rows:
+        write(Path(root, row["extraction"]), f'---\nsource: {row["path"]}\nchapter: "2"\n---\n'
+              f'\n## U1 [l.1] (important) lesson\n- teaches: {row["section_hint"]}\n')
+    assert sync(root, "--stamp")[0] == 0
+    write(Path(root, "sources/Unit 2/Section 2.3/NOTES.md"), "third lesson")
+    more = scan(root)["extract"]
+    check("readiness: existing extraction names remain reserved on an incremental scan",
+          len(more) == 1 and len({r["extraction"].casefold() for r in rows + more}) == 3
+          and all(r["path"] in read(Path(root, r["extraction"])) for r in rows), more)
+
+    root = project("ready-damage")
+    assert build(root)[0] == 0
+    for name in ("ch-2.html", "assets/style.css", "assets/fonts/text-thai-400.woff2", "index.html"):
+        Path(page(root, name)).unlink()
+        status = scan(root)
+        check("readiness: missing output prompts a render without prose edits: " + name,
+              status.get("render", {}).get("required") and not status["level"]["write_full"]
+              and not status["level"]["write_delta"] and build(root)[0] == 0 and not scan(root).get("render"), status)
+    edit(page(root, "ch-2.html"), "</main>", "changed</main>")
+    check("readiness: the scan also detects a modified published page",
+          scan(root).get("render", {}).get("files") == ["ch-2.html"])
+
+    root = project("ready-retire")
+    assert build(root)[0] == 0
+    old = Path(root, ".book-state/audits/audit-1.json")
+    assert inspect(root, 1, {"4": [finding("ch-4.html#sec-4-1")],
+                             "cross": [finding("ch-3.html#sec-3-1 and ch-4.html#sec-4-2")]})[0] == 0
+    Path(root, "sources/ch4/4 normal.md").unlink()
+    assert sync(root, "--sources")[0] == 0
+    plan = load_plan(root)
+    plan["chapters"].pop()
+    plan["removed"] = ["4.1", "4.2"]
+    save_plan(root, plan)
+    rc, synced = sync(root, "--plan")
+    previous = json.loads(read(old))
+    check("readiness: deleted targets stay in history without being marked fixed",
+          rc == 0 and len(synced.get("removed_audit_targets", {}).get("A1", [])) == 2
+          and any(f["location"] == "ch-4.html#sec-4-1" and f["resolution"] == "target_removed"
+                  for f in previous["findings"]), previous)
+    assert build(root)[0] == 0
+    rc, result = inspect(root, 2)
+    check("readiness: re-audit carries only the surviving cross-book target",
+          rc == 0 and result["audit"]["carried"] == 1
+          and json.loads(read(old.with_name("audit-2.json")))["findings"][0]["location"] == "ch-3.html#sec-3-1", result)
+
+    root = project("ready-section")
+    assert build(root)[0] == 0 and inspect(root, 1, {"4": [finding("ch-4.html#sec-4-1")]})[0] == 0
+    copy_drafts(root, 1)
+    original = Path(plan_path(root)).read_bytes()
+    plan = load_plan(root)
+    s = section(plan, "4.1")
+    plan["chapters"][-1]["sections"].remove(s)
+    plan["removed"] = ["4.1"]
+    plan["renumber_request"] = ["4.2=4.1"]
+    save_plan(root, plan)
+    def state_files():
+        return {p: p.read_bytes() for p in Path(root, ".book-state").rglob("*") if p.is_file()}
+    before = state_files()
+    rc, result = sync(root, "--plan")
+    check("recovery: rejected renumber keeps both levels, plan, ledgers and audit byte-for-byte",
+          rc == 1 and "coverage.gap" in codes(result) and result.get("renumber_cancelled")
+          and not result.get("write") and state_files() == before, result)
+    Path(plan_path(root)).write_bytes(original)
+    check("recovery: reverting a rejected edit keeps the original audit actionable",
+          scan(root)["audit"]["status"] == "pending_approval" and build(root)[0] == 0)
+    section(plan, "4.2")["covers"] += s["covers"]
+    save_plan(root, plan)
+    rc, result = sync(root, "--plan")
+    assignment = result.get("write", {}).get("4", {})
+    check("recovery: number reuse gives the writer distinct update and deletion targets",
+          rc == 0 and assignment.get("removed") == ["4.3"] and assignment.get("changed") == ["4.1"]
+          and all(read(draft(root, 4, lv)).count('id="sec-4-1"') == 1
+                  and read(draft(root, 4, lv)).count('id="sec-4-3"') == 1 for lv in (1, 2)), result)
+    status = scan(root)["audit"]
+    check("readiness: a reused section number never inherits its predecessor's finding or approval",
+          rc == 0 and status["status"] == "retired" and status["open"] == 0 and "approval" not in status, result)
+    # Simulate the writer merging both regions under the surviving heading.
+    path = draft(root, 4)
+    text = read(path)
+    heading = re.search(r'<h2 id="sec-4-1">.*?</h2>', text)[0]
+    write(path, re.sub(r'<h2 id="sec-4-3">.*?</h2>', heading, text.replace(heading, "")))
+    touch_draft(root, 4)
+    check("recovery: completed merge publishes without duplicate anchors",
+          build(root)[0] == 0 and validate(root)[0] == 0 and read(page(root, "ch-4.html")).count('id="sec-4-1"') == 1)
+    set_config(root, level=1)
+    check("recovery: the second level also keeps a separate deletion target",
+          sync(root, "--plan")[1].get("write", {}).get("4", {}).get("removed") == ["4.3"])
+
+    root = project("ready-active")
+    assert build(root)[0] == 0 and inspect(root, 1, {"4": [finding("ch-4.html#sec-4-1")]})[0] == 0
+    user_decision(root, "apply-fixes A1-B1 F1")
+    assert sync(root, "--set-audit", "approved", "--confirm", "A1-B1")[0] == 0
+    old = Path(root, ".book-state/audits/audit-1.json")
+    before = old.read_bytes()
+    plan = load_plan(root)
+    section(plan, "4.2")["covers"] += section(plan, "4.1")["covers"]
+    plan["chapters"][-1]["sections"].pop(0)
+    save_plan(root, plan)
+    rc, result = sync(root, "--plan")
+    check("readiness: deleting the target of an active batch cannot transfer the approval",
+          rc == 1 and "audit.stale" in codes(result) and old.read_bytes() == before, result)
+
+    root = project("ready-reasons")
+    plan = load_plan(root)
+    section(plan, "1")["covers"] = ["ext:ch1/1-intro.md#U1"]
+    reasons = ["ยากเกินไปสำหรับผู้เริ่มต้น", "ตัดเพราะเป็นระดับที่ 2", "ซ้ำกับตัวอย่าง L2 regularization ในหัวข้อ 3.1",
+               "ซ้ำกับตัวอย่างเรื่องแคชระดับ 2 ในหัวข้อ 3.1", "Too advanced for beginners"]
+    plan["omitted"] = [dict(ref=f"ext:ch1/1-intro.md#U{n}", state="omitted_justified",
+                            reason_code="covered_elsewhere", reason=r) for n, r in enumerate(reasons, 2)]
+    save_plan(root, plan)
+    rc, result = sync(root, "--plan")
+    flagged = [w["detail"].split(": ")[0] for w in result["warnings"] if w["code"] == "coverage.brevity_reason"]
+    check("readiness: level-based cuts are flagged without confusing technical terms with editions",
+          rc == 0 and flagged == [f"ext:ch1/1-intro.md#U{n}" for n in (2, 3, 6)]
+          and json.loads(read(coverage_path(root)))["ext:ch1/1-intro.md#U4"]["reason_code"] == "covered_elsewhere", result)
+    plan["omitted"][0]["reason_code"] = "too_difficult"
+    save_plan(root, plan)
+    check("readiness: an invalid omission category blocks the plan",
+          "coverage.reason_code" in codes(sync(root, "--plan")[1]))
+    plan["planVersion"] = 5
+    del plan["omitted"][0]["reason_code"]
+    save_plan(root, plan)
+    check("readiness: new plans require an explicit category for each justified omission",
+          "coverage.reason_code" in codes(sync(root, "--plan")[1]))
+    plan["omitted"][0].update(reason_code="out_of_scope", reason="Unrelated workshop announcement")
+    save_plan(root, plan)
+    check("readiness: the two semantic categories work together in a new plan",
+          sync(root, "--plan")[0] == 0 and build(root)[0] == 0)
+
+
 def main():
+    t_211_readiness()
+    t_211()
     t_210_review()
     t_210()
     t_guards()

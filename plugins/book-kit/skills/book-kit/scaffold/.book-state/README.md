@@ -3,6 +3,7 @@
 | Path | What | Written by |
 |---|---|---|
 | `manifest.json` | committed SHA-256 of every source | `scan_sources.py --commit` |
+| `publication.json` | Stable reading-progress key, draft hashes at publication and chapters awaiting inspection for each level. Keep this file when moving the book. | `build_book.py` and `sync_state.py --merge-audit` |
 | `extracted-office/` | pptx/docx → markdown cache, and wrapped copies of text sources with over-long lines (keyed by SHA and extractor version) | `extract_office.py` |
 | `extractions/<ch>/*.md` | per-source semantic extraction — the ground truth for all downstream agents, independent of the summary level. Fresh notes carry the scan’s `read_id`. Stamping requires an exact match with the current source. Frontmatter (`sha256`, `units`, `pages`/`slides`/`lines`, `extractor`) is stamped by `sync_state.py --stamp` | source-analyst (+ stamp) |
 | `unit-sources.json` | for every unit that locates one run of lines or slides: a hash of the part of the file it was read from, and of what the unit says — how the kit proves, after a source edit, which units are untouched (no re-read, no rewrite) | `sync_state.py --stamp` / `--plan` |
@@ -40,4 +41,6 @@ Use the scan's `audit_snapshot` as `snapshot` in every part of the same inspecti
 
 A writer assignment in `inputs.json` keeps the previous revision and section fingerprints across interruptions. Finish every assigned section before advancing the revision. Audit snapshots include chapter slices. The validator compares their contents to current plan and extraction evidence. Approved section anchors restrict edits to those sections. A missing inspection must be completed in `replacementParts` before its finding can close.
 
-A scan with `render.required` calls for a new HTML build. Current drafts can be reused. Book metadata binds the edition to the settings and templates and records the file hashes of published pages and assets.
+A scan with `render.required` calls for a new HTML build. Current drafts can be reused. `render.files` lists missing or changed outputs when available. Extraction paths are reserved without regard to case.
+
+Plan version 5 records `reason_code` and `reason` for justified omissions. Earlier plans remain readable. Unreadable sources block audit completion with `audit.incomplete`. A finding marked `target_removed` stays in the original report and grants no editing rights. A report becomes `retired` when all pending targets disappear.

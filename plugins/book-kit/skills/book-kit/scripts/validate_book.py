@@ -30,7 +30,6 @@ Writes .book-state/validate-report.json (complete) and .book-state/plan/coverage
 derived from the plan); prints the report with long lists shortened. Exit 0 PASS, 1 FAIL, 2 when
 the directory is not a book project.
 """
-import html as html_mod
 import hashlib
 import json
 import os
@@ -74,19 +73,20 @@ class PageScan(HTMLParser):
         self.callouts = set()          # callout types present inside <main>
         self.paragraph_lengths = []    # non-whitespace chars per <p> inside <main>
         self.sec_seq = []              # [section id, tag, visible number or None] in document order
-        self.sec_has_ol = set()        # sections that contain an ordered list
+        self.sec_has_ol = set()        # sections with a nonempty numbered step
+        self._lists = []               # [list tag, inside a list item]
         self.sec_examples = set()      # explicit examples or illustrations in the teaching text
         self.recall_links = []         # answer links per recall question
         self._recall = False
         self._question = None
         self._answer_link = None
-        self.sec_chars = {}            # section id -> non-whitespace characters of its own content
+        self.sec_text = {}             # own teaching text, excluding headings, children and chapter-end boxes
         self._outside = None           # [tag, depth] while inside the chapter summary/recall or a <nav>
         self.formulas = self.formulas_bare = 0
         self.terms = []                # (term, original term) from <strong>term</strong> (original)
-        self.main_text = []
         self._main = 0
         self._p = None
+        self._where = False
         self._cur_sec = None
         self._heading = None           # [entry in sec_seq, tag, text parts]
         self._formula = None           # [open <div> depth, has a .where line]
@@ -100,8 +100,12 @@ class PageScan(HTMLParser):
 
     def _close_p(self):
         if self._p is not None:
-            self.paragraph_lengths.append(len(re.sub(r"\s+", "", "".join(self._p))))
+            length = len(re.sub(r"\s+", "", "".join(self._p)))
+            self.paragraph_lengths.append(length)
+            if self._where and length and self._formula is not None:
+                self._formula[1] = True
             self._p = None
+            self._where = False
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -144,7 +148,7 @@ class PageScan(HTMLParser):
                     self._heading = [entry, tag, []]
             if "data-supplement" in a:
                 self.supplements.append(a.get("data-supplement") or "")
-                self.supp_section[a.get("data-supplement") or ""] = self._cur_sec
+                self.supp_section[a.get("data-supplement") or ""] = self._cur_sec if self._outside is None else None
             if "callout" in classes:
                 self.callouts.update(c for c in classes if c != "callout")
             if tag == "div":
@@ -152,19 +156,20 @@ class PageScan(HTMLParser):
                     self._formula[0] += 1
                 elif "callout" in classes and "formula" in classes:
                     # data-symbols="above": the writer states that every symbol was defined earlier
-                    self._formula = [1, "data-symbols" in a]
+                    self._formula = [1, a.get("data-symbols") == "above"]
                     self.formulas += 1
-            if self._formula is not None and "where" in classes:
-                self._formula[1] = True
             if self._outside is None and (tag == "figure" or ("callout" in classes and "example" in classes)):
                 self.sec_examples.add(self._cur_sec)
-            if tag == "ol" and self._outside is None:
-                self.sec_has_ol.add(self._cur_sec)
+            if tag in ("ol", "ul"):
+                self._lists.append([tag, False])
+            elif tag == "li" and self._lists:
+                self._lists[-1][1] = True
             if tag == "strong":
                 self._strong = []
             if tag == "p":
                 self._close_p()
                 self._p = []
+                self._where = "where" in classes and self._formula is not None
         if self._toc_stack is None and a.get("id") == "toc":
             self._toc_stack = []
         if self._toc_stack is not None:
@@ -181,11 +186,12 @@ class PageScan(HTMLParser):
         if self._p is not None:
             self._p.append(data)
         if self._main:
-            self.main_text.append(data)
             if self._heading is not None:
                 self._heading[2].append(data)
             elif self._cur_sec is not None and self._outside is None:
-                self.sec_chars[self._cur_sec] = self.sec_chars.get(self._cur_sec, 0) + len("".join(data.split()))
+                self.sec_text.setdefault(self._cur_sec, []).append(data)
+                if self._lists and self._lists[-1] == ["ol", True] and data.strip():
+                    self.sec_has_ol.add(self._cur_sec)
             if self._strong is not None:
                 self._strong.append(data)
             elif self._pending_term is not None:
@@ -198,6 +204,10 @@ class PageScan(HTMLParser):
         if tag == "p":
             self._close_p()
         if self._main:
+            if tag in ("ol", "ul") and self._lists:
+                self._lists.pop()
+            elif tag == "li" and self._lists:
+                self._lists[-1][1] = False
             if tag == "a" and self._answer_link is not None:
                 href, parts = self._answer_link
                 if self._question is not None:
@@ -604,8 +614,12 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
             # content: a section that covers units must hold them — the ledger alone cannot tell
             thin = []
             for sid in seen_order:
-                taught = sum(1 for _, _, st in by_section.get(sid, []) if st == "represented")
-                have = ps.sec_chars.get(sid, 0)
+                assigned = by_section.get(sid, [])
+                # Merged duplicates need one real explanation, even if the original was removed.
+                taught = sum(st == "represented" for _, _, st in assigned)
+                if assigned and not taught:
+                    taught = 1
+                have = sum(len(word) for part in ps.sec_text.get(sid, []) for word in part.split())
                 if taught and have < SECTION_EMPTY:
                     fail("draft.section_empty", f"{page}: section {sid} covers {taught} unit(s) but has no content of "
                                                 f"its own under its heading ({have} characters) — write it there")
@@ -631,9 +645,9 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
                                              "(data-supplement) — one element per planned supplement")
             for spid in sorted(found & set(planned)):
                 at, want = ps.supp_section.get(spid), planned[spid]
-                if at and at != want and not at.startswith(want + ".") and want != cid:
+                if at != want:
                     warn("supplement.misplaced", f"{page}: supplement {spid} is planned for section {want} "
-                                                 f"but sits in {at}")
+                                                 f"but sits in {at or 'non-section content'}")
             if "summary" not in ps.callouts:
                 warn("chapter.summary_missing", f"{page}: no summary callout at the end of the chapter")
             if level == 1:
@@ -652,24 +666,23 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
                                                  f"characters (longest {max(longs)}) — check readability while "
                                                  "preserving explanations needed for independent review")
             if ps.formulas_bare:
-                warn("formula.where_missing", f"{page}: {ps.formulas_bare} of {ps.formulas} formula callout(s) have no "
+                warn("formula.where_missing", f"{page}: {ps.formulas_bare} of {ps.formulas} formula callout(s) have no nonempty "
                                               "<p class=\"where\"> line — auditor must check that every symbol is "
                                               "defined at its first use")
-            page_text = kitlib.norm_text(html_mod.unescape(" ".join(ps.main_text)))
             missing_keys, missing_steps, check_examples = [], [], []
             for sid in plan_ids:
+                section_text = kitlib.norm_text(" ".join(ps.sec_text.get(sid, [])))
                 needs_example = False
-                for epath, n, unit_state in by_section.get(sid, []):
+                for epath, n, _ in by_section.get(sid, []):
                     unit = ext_idx[epath]["units"][n]
-                    if unit_state == "represented" and ("abstract" in unit["flags"] or
-                                                        (level == 2 and "procedure" in unit["flags"])):
+                    if "abstract" in unit["flags"] or (level == 2 and "procedure" in unit["flags"]):
                         needs_example = True
                     for key in unit["keys"]:
                         k = kitlib.norm_text(key)
-                        if k and k not in page_text:
+                        # Avoid counting "mode" in "model" while allowing unspaced Thai text.
+                        if k and not re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", section_text):
                             missing_keys.append(f"{key!r} (ext:{epath}#U{n}, section {sid})")
-                    if "procedure" in unit["flags"] and unit_state == "represented" and not any(
-                            s is not None and (sid == cid or s == sid or s.startswith(sid + ".")) for s in ps.sec_has_ol):
+                    if "procedure" in unit["flags"] and sid not in ps.sec_has_ol:
                         missing_steps.append(f"ext:{epath}#U{n} (section {sid})")
                 if needs_example and sid not in ps.sec_examples:
                     check_examples.append(sid)
@@ -677,8 +690,8 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
                 warn("level.example_check", f"{page}: section(s) {', '.join(check_examples)} have no marked example "
                      "or figure. Check the prose for a concrete illustration or worked procedure before suggesting additions.")
             if missing_keys:
-                warn("content.key_missing", f"{page}: {len(missing_keys)} key term(s) of covered units are not in the "
-                                            f"chapter: {'; '.join(missing_keys[:8])}"
+                warn("content.key_missing", f"{page}: {len(missing_keys)} key term(s) missing from their assigned "
+                                            f"section text: {'; '.join(missing_keys[:8])}"
                                             f"{' …' if len(missing_keys) > 8 else ''} — auditor must judge")
             if missing_steps:
                 warn("level.steps_missing", f"{page}: unit(s) flagged 'procedure' have no numbered steps in their "

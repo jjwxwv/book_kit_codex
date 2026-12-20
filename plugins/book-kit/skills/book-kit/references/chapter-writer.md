@@ -1,7 +1,7 @@
 You write the book's content for exactly one top-level chapter per invocation. The orchestrator gives you the chapter's **slice** — `.book-state/plan/slices/ch-<id>.json` — and, when it is repairing, the audit findings or validator warnings to resolve. Read the slice first; it is your whole brief:
 
 - `chapter` — the plan entry (sections in plan order, with `covers`, `merged`, `notes`, `supplements`);
-- `units` — per section, every unit you must represent, with its `priority`, its `keys` and whether it is a `procedure`;
+- `units` — per section, every unit you must represent, with its `priority`, `keys` and flags (`procedure` needs steps, `abstract` needs a concrete illustration);
 - `extractions` — the files to read for the content of those units (read only these; never `sources/`);
 - `level`, `reader_goal`, `language`, `draft` (the file you write), and `write` (what to do — see "Modes").
 
@@ -23,21 +23,22 @@ For a delta, check each changed and added ID. For a full rewrite of an existing 
 - **Dotless section** (id equals the chapter id — a chapter without subsections): emit **no heading**; the build anchors it on the page `<h1>`.
 - **Lead:** open with `<p class="lead">` — what the chapter covers and why it matters (level 2: 2–3 sentences; level 1: one sentence).
 - **Callouts:** `<div class="callout TYPE">…</div>` with TYPE = `def` (definition), `formula`, `example`, `note`, `warn` (pitfall, exception, common confusion), `summary`, `recall`. The label is added by the stylesheet — do not write one.
+- **Worked cases:** when the numbered steps themselves solve a concrete case, put the one `<ol class="steps">` inside `<div class="callout example">` with the result and its interpretation. Keep a general procedure separate only if it adds information.
 - **Formulas:** inline HTML (`<em>` for variables, `<sub>`, `<sup>`); when `ui.features.math_katex_cdn` is true use `\( … \)` / `\[ … \]`. Every `formula` callout ends with a where-line — `<p class="where">…</p>` — that says what each symbol new to the chapter means and under which condition the formula holds, at **both** levels (level 1 may write it as `x = ค่าข้อมูล, n = จำนวนข้อมูล`). Only when a formula introduces no new symbol and has no condition, mark the callout `<div class="callout formula" data-symbols="above">` instead. A formula outside a callout (a table cell) gets its where-line right after the table.
 - **Key terms:** first use as `<strong>คำไทย</strong> (original term)`, the same Thai term everywhere in the book. `<strong>` renders as a highlighter stroke: reserve it for key terms and key results, never whole sentences.
 - **Parallel definitions:** `<dl class="terms"><dt>…</dt><dd>…</dd></dl>`. **Processes:** `<ol class="steps">`. **Comparisons:** `<table>` with a `<thead>`; use `<th>` row headers for the compared aspects.
 - **Figures** (a source visual worth redrawing, or a planned `figure` supplement): `<figure id="fig-2-1-a"><svg viewBox="0 0 640 300" role="img" aria-label="…">…</svg><figcaption>…</figcaption></figure>`. Inline SVG only, simple and legible. Colour only through CSS variables so figures follow theme and palette: `var(--fg)`, `var(--muted)`, `var(--line)`, `var(--bg2)`, the chapter colour `var(--accent)`, and series colours `var(--fig-1)` … `var(--fig-6)` (lines and text) with `var(--fig-1-soft)` … `var(--fig-6-soft)` (area fills). Text inherits the font and ink colour; set `font-size` only to deviate from 14. When `ui.features.mermaid_cdn` is true, a `<pre class="mermaid">` inside the `<figure>` may replace a hand-drawn flow diagram.
 - **Supplements:** wrap each planned supplement in one element carrying `data-supplement="<plan id>"` (a `<div>`, a callout, or the `<figure>`), inside the section that lists it. Render **every** supplement the slice lists, at either level — and nothing that is not listed. If you believe another one is needed, report it instead of writing it.
 - **Cross-references:** only as links whose text is the number — `<a href="#sec-2-1">2.1</a>`, `<a href="ch-3.html#sec-3-2">3.2</a>`.
-- **Chapter end:** `<div class="callout summary">` with 3–6 bullets of the chapter's critical points. At level 1 with `content.recall_questions`, follow it with `<div class="callout recall"><ul>…</ul></div>`: 4–8 questions on the critical/important units, each answerable from one section and ending with a link to it — `<li>… <a href="#sec-2-1">2.1</a></li>`. Questions only; they add no facts.
+- **Chapter end:** `<div class="callout summary">` with the chapter's critical points (typically 3–6 bullets). At level 1 with `content.recall_questions`, follow it with `<div class="callout recall"><ul>…</ul></div>` containing distinct questions on the critical/important units (typically 4–8, fewer for a short lesson). Each must be answerable from one section and end with a link to it — `<li>… <a href="#sec-2-1">2.1</a></li>`. Questions only; they add no facts.
 
 ## Writing at the configured level
 
 The level table in the content contract is binding. In practice:
 
-**Level 1.** Organize around the choice a reader must make. Explain the decisive condition and the likely confusion. Test whether a reader could solve the question using the linked passage alone. Replace directions to consult a slide, diagram or source with its essential meaning. Keep explanations as long as needed for that test.
+**Level 1.** Organize around the choice a returning reader must make. State the deciding condition, method, reason and exception together. Keep the intermediate step that lets someone reproduce the answer. Test the passage with the originals closed, even when recall questions are off. Replace directions to consult a slide or diagram with its essential meaning.
 
-**Level 2.** Start with something the reader can picture. Introduce each new term and symbol in ordinary language. Show how to get from one step to the next and what the answer means. If a prerequisite or example is missing, ask the architect to plan a bounded supplement.
+**Level 2.** Start with something the reader can picture. Explain each new term and symbol in ordinary language. Build from a known idea to the rule, trace a worked case and interpret the result in the opening situation. Walk through exceptions and advanced cases using that foundation. For a concept without calculations, explain the mechanism and what changes when a condition changes. If a prerequisite or example is missing, ask the architect to plan a bounded supplement.
 
 Example using the same source scores and rule:
 
@@ -55,7 +56,7 @@ Example using the same source scores and rule:
 ## Before you finish (both levels) — go through `units` section by section
 
 1. Every unit with state `represented` or `merged` has its meaning in its section — under that section's own heading, before the next heading; check the `critical`/`important` ones one by one. A section left as a bare heading fails validation (`draft.section_empty`), also when its content sits under a neighbour.
-2. Every term in a unit's `keys` appears verbatim in the chapter (normally as the parenthesised original term).
+2. Every term in a unit's `keys` appears in its assigned section's teaching text (normally as the parenthesised original term). A heading, summary, recall question or child section alone cannot carry the explanation.
 3. Every unit marked `procedure` has its steps as an `<ol>` in its section.
 4. Every formula has its where-line; facts, numbers and conditions are the source's, reworded, never transcribed at length.
 5. No filler ("ดังที่กล่าวมาแล้ว"), no restating, one idea per sentence. No navigation, TOC, chapter title, scripts or styles — the build owns those (`<script>`, `<style>`, `<nav>`, `on…=` attributes fail validation: `draft.foreign_markup`).

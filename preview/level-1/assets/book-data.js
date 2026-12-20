@@ -1,16 +1,16 @@
 window.BOOK = {
- "renderSignature": "dcac032cda89af3fd1f034dfc829757505d5d33a867872d9720c200753c2eaca",
- "kit": "2.1.0",
+ "renderSignature": "b99413b0a16b644e3555e6642d27f552fc61f253eab8f052d49045de07741234",
+ "kit": "2.1.1",
  "slug": "สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล",
  "title": "สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล",
  "language": "th",
  "level": 1,
  "pageHashes": {
-  "ch-1.html": "152b3a58e66df2b14db1ee7674864663772a8c59c73706e19a7de09844f9142d",
-  "ch-2.html": "b3d3ea733babffd2738df6969c4f99a4476e078e4fa0137eb4cb827a2dffa07c",
-  "ch-3.html": "6ddb54b31f11618006d1f39604020b1d8a9686f46ddacf7255abcada080bf5bd",
-  "ch-4.html": "379270539c7c6d2aa8974f2c4c8f5315b6a30e29252a354bafbc0dd832fc3e2a",
-  "index.html": "05f7099b1a3afc54de4772196eceec980be9287378711134b33ff339d87e1bf6"
+  "ch-1.html": "97634bab73dc5bf77ea0aefcdb8f1c4600ec31a70306995c4f6e3922600f2a27",
+  "ch-2.html": "bf25046d0f2b4449b7d26a1347a5db43a6fb2dbe3b4feae6fb12e1a5c3620279",
+  "ch-3.html": "218be3bad150327077be1d5d92e744cfae6cbdca1456767d35eb1679239e0a5a",
+  "ch-4.html": "0fb4d05db30bdb65103e2499ac734d2a5371777b65a5238c618afd118470155d",
+  "index.html": "ad57fca6dd104348ac093d8a8402538c0a9daad269c60b8927807666b5267ef4"
  },
  "palette": "notebook",
  "palettes": [
@@ -160,7 +160,7 @@ window.BOOK = {
  },
  "assetHashes": {
   "assets/theme.css": "b76bf1e60f2bfd6f45ef5e4a5c9bfb198fc4e68ca4a392e8043eaa1a84ec8606",
-  "assets/app.js": "9eea3bb039f19d00bf7cb00b605db229c502ec9afcc025484f1739bd6e4689dc",
+  "assets/app.js": "14fb2044a729e30ec0d11330ae201d497253be50ef272fd2d82be6f6d57e7219",
   "assets/fonts/head-thai-500.woff2": "7e01c133031aba4ca902d81930096f0224d83f808014c1232016b49e0a7ecff6",
   "assets/fonts/head-thai-600.woff2": "ea935955dc3bccb684f8fb772dbd429250dd0d3dfee9483995a3ee3456471df8",
   "assets/fonts/head-thai-700.woff2": "0862e44c00761da16f929a078d2c6d5ed302b9eef84b143bc1c5a1c8a3a31878",

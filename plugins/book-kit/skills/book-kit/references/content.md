@@ -10,13 +10,13 @@ Three rules outrank everything below:
 
 ## Summary levels (`content.level`)
 
-Both editions reorganize the lesson around what the reader needs to do. Share one plan, section IDs, supplements and unit coverage. Adapt how much reasoning is made explicit. Use the slice's `reader_goal` even when `content.audience` is blank.
+Both editions teach the complete lesson from the same plan, section IDs, supplements and unit coverage. Keep every distinct case, including advanced material, at both levels. Adapt the route to understanding. Use the slice's `reader_goal` even when `content.audience` is blank.
 
 | | Level 1 — ทบทวนก่อนสอบ | Level 2 — เรียนตั้งแต่พื้นฐาน (default) |
 |---|---|---|
-| Reader test | Someone who studied before can recall, select and apply the right concept using the book alone, with the originals closed. | Someone new to the subject can explain why it works and follow the example without guessing an intermediate step. |
+| Reader test | Someone who studied before can recall, select and apply the right concept using the book alone, with the originals closed. | Someone new to the subject can explain why it works, follow the example without guessing a step and tell when the rule no longer applies. |
 | Organization | Group by question, decision or contrast. Combine concise prose with comparison tables, definitions, formulas or ordered steps. | Start from a familiar question. Build prerequisites, define terms before use, connect the intuition to the formal rule, then interpret the result. |
-| Examples | Keep each distinct case. Show enough of the method and its rationale to reconstruct the answer and avoid common mistakes. | Work through a representative case from inputs to conclusion. Explain why each move follows. Retain extra cases when they change the decision or reveal a limit. |
+| Examples | Show enough of the method and its rationale to reconstruct the answer and avoid common mistakes. | Work through a representative case from inputs to conclusion. Explain why each move follows. For variations, show what changes and how that affects the result. |
 | Derivations | Keep result, conditions and the reasoning needed to reproduce it. Keep all procedure steps. | Connect steps explicitly, including why the conditions matter and how to check the result. |
 | Chapter end | `summary`, then linked `recall` questions when enabled | `summary` |
 
@@ -27,9 +27,9 @@ Each level has its own draft store (`.book-state/drafts/L1/`, `L2/`), so both ca
 1. **Language.** Clear, natural, technically accurate prose in `book.language`. On first use give the original technical term in parentheses, e.g. "การทำให้เป็นบรรทัดฐาน (normalization)". One name per concept in the whole book. `content.audience` and `content.style_notes` set the tone — they never override these rules.
 2. **Source defines scope, not order or length.** Reorder for teaching, merge true duplicates across sources, summarise semantically. Never add topics the sources do not teach, except planned supplements (rule 6).
 3. **Meaning-critical items always survive**, at every level: definitions, formulas and notation with what each symbol means, conditions, exceptions, process steps and their order, causal relationships, key numbers, and the meaning of important figures/tables. Reword freely; never drop or distort. Three of these are checked mechanically in every chapter:
-   - each `keys` term the analyst recorded for a covered unit appears in the chapter;
+   - each `keys` term of a represented or merged unit appears in its assigned section's teaching text;
    - each formula callout has a where-line (`<p class="where">`) saying what its new symbols mean and when it holds;
-   - each unit flagged `procedure` keeps its steps as a numbered list.
+   - each unit flagged `procedure` has a nonempty numbered list in that section. The auditor verifies the steps and meaning.
 4. **Concise but complete.** The shortest phrasing that keeps full meaning: short sentences, lists for enumerable items, no filler, no restating. Conciseness compresses *phrasing*, never *substance*.
 5. **Easy to picture (เห็นภาพ).** Concrete before abstract: anchor each non-trivial idea in the source's own example, number, figure or scenario; spell cause → effect out as explicit steps; turn comparisons into tables and processes into numbered steps; prefer specific quantities and names over vague words; one idea per sentence with an explicit subject. Redraw the meaning of important source figures as inline SVG.
 6. **Supplements are allowed but bounded.** Anything not traceable to a covered unit — an added explanation, example, analogy or figure — is a supplement: requested in the plan (`supplements`, with type and reason) only where a gap genuinely blocks understanding, rendered at every level, wrapped in `data-supplement="<id>"`, and limited to well-established knowledge (soften or omit when unsure). Restructuring covered content (tables, lists, lead, summary, recall questions, where-lines) is not a supplement.

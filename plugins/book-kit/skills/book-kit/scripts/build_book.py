@@ -31,6 +31,7 @@ import re
 import sys
 import unicodedata
 import tempfile
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -43,8 +44,8 @@ E = html.escape
 # UI strings. Languages other than Thai fall back to English.
 STRINGS = {
     "th": {
-        "level_1": "ฉบับทบทวน", "level_1_long": "ระดับ 1 · ทบทวนก่อนสอบสำหรับผู้มีพื้นฐาน",
-        "level_2": "ฉบับเริ่มเรียน", "level_2_long": "ระดับ 2 · เรียนตั้งแต่พื้นฐาน",
+        "level_1": "ฉบับทบทวน", "level_1_long": "ระดับ 1 · ทบทวนก่อนสอบครบในเล่มเดียว",
+        "level_2": "ฉบับเริ่มเรียน", "level_2_long": "ระดับ 2 · เรียนตั้งแต่พื้นฐานทีละขั้น",
         "toc_title": "สารบัญ", "toc_filter": "ค้นหาหัวข้อ", "toc_open": "แสดงหรือซ่อนสารบัญ",
         "toc_empty": "ไม่พบหัวข้อที่ค้นหา", "progress": "ความคืบหน้าการอ่านหน้านี้",
         "appearance": "การแสดงผล", "theme": "สลับธีม", "skip": "ข้ามไปที่เนื้อหา",
@@ -63,8 +64,8 @@ STRINGS = {
         "l_supp": "เนื้อหาเสริม",
     },
     "en": {
-        "level_1": "Review edition", "level_1_long": "Level 1 · Exam review for returning learners",
-        "level_2": "Study edition", "level_2_long": "Level 2 · Learn from the basics",
+        "level_1": "Review edition", "level_1_long": "Level 1 · Self-contained exam review",
+        "level_2": "Study edition", "level_2_long": "Level 2 · Learn from the basics, step by step",
         "toc_title": "Contents", "toc_filter": "Find a topic", "toc_open": "Show or hide contents",
         "toc_empty": "No topic matches", "progress": "Reading progress on this page",
         "appearance": "Appearance", "theme": "Switch theme", "skip": "Skip to content",
@@ -269,7 +270,7 @@ def fill(template, mapping):
     return PLACEHOLDER_RE.sub(lambda m: mapping.get(m.group(1), m.group(0)), template)
 
 
-def publish(book, stage, backup, outputs):
+def publish(book, stage, backup, outputs, publication):
     """Install validated files only. Preserve unrelated user files and roll back failed replacements."""
     written, removed = [], []
     # On a case-insensitive volume Ch-2.html and ch-2.html can be the very same file.
@@ -315,6 +316,7 @@ def publish(book, stage, backup, outputs):
             data = content if isinstance(content, bytes) else content.encode("utf-8")
             if (book / rel).read_bytes() != data:
                 raise OSError(f"Published file differs from validated output: {rel}")
+        kitlib.save_publication(book.parent, publication)
     except OSError:
         for dest, old, saved in reversed(changed):
             if saved.exists():
@@ -430,7 +432,20 @@ def main():
 
     # ------------------------------------------------------------ render
     slug = cfg["book"]["slug"] if SAFE_SLUG_RE.fullmatch(cfg["book"]["slug"] or "") else None
-    slug = slug or existing_slug(book_dir) or slugify(cfg["book"]["title"])
+    publication = kitlib.publication(root)
+    prior = publication.get("slug")
+    if not isinstance(prior, str) or not SAFE_SLUG_RE.fullmatch(prior):
+        prior = existing_slug(book_dir)
+    # A title is not an identity. Preserve the generated ID across rebuilds and moves.
+    if slug:
+        publication.pop("legacySlug", None)
+    elif prior and (publication.get("slug") == prior or re.search(r"-[a-f0-9]{32}$", prior)):
+        slug = prior
+    else:
+        slug = slugify(cfg["book"]["title"]) + "-" + uuid.uuid4().hex
+        if prior:
+            publication["legacySlug"] = prior
+    publication["slug"] = slug
     title = cfg["book"]["title"]
     names = set(PLACEHOLDER_RE.findall(shells["chapter-shell.html"])) | set(PLACEHOLDER_RE.findall(shells["book-shell.html"]))
     head_extra = "\n".join(x for x in (KATEX_HEAD if cfg["ui"]["features"]["math_katex_cdn"] else "",
@@ -492,6 +507,9 @@ def main():
     }
 
 
+    if isinstance(publication.get("legacySlug"), str) and SAFE_SLUG_RE.fullmatch(publication["legacySlug"]):
+        data["legacySlug"] = publication["legacySlug"]
+
     assets = Path(templates) / "assets"
     for path in sorted(assets.rglob("*")):
         if path.is_file():
@@ -525,7 +543,13 @@ def main():
                                validationWarnings=notes, stale=stale, written=[], removed=[])
                 print(json.dumps(summary, indent=2, ensure_ascii=False))
                 return int(bool(errors))
-            written, removed = publish(Path(book_dir), stage, Path(work) / "backup", outputs)
+            pending = set(kitlib.pending_review(publication, level))
+            pending.update(ch["id"] for ch in kitlib.edited_drafts(root, level, for_scan=True))
+            publication[f"L{level}"] = {
+                "drafts": {cid: sha for cid, (_, sha) in drafts.items()},
+                "pending": [ch["id"] for ch in chapters if ch["id"] in pending],
+            }
+            written, removed = publish(Path(book_dir), stage, Path(work) / "backup", outputs, publication)
     except (ValueError, OSError) as exc:
         summary.update(status="ERROR", errors=[{"code": "build.stage", "detail": str(exc)}])
         print(json.dumps(summary, ensure_ascii=False))

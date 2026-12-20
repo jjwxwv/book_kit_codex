@@ -69,7 +69,7 @@ The frontmatter holds **only** `source`, `read_id` and `chapter`. Never write `s
 - **Priority** in parentheses: `critical | important | supporting | illustrative | redundant | administrative` (your first-pass judgment; the architect may revise).
 - **Flags.** `abstract`: a concept or rule with no example, number or visual anywhere in the source. `procedure`: the steps themselves are what is taught or examined — a calculation method, an algorithm, a proof to reproduce; such a unit keeps every step at every summary level, so list the steps in order under `teaches`.
 - **Keys** only for `critical`/`important` units, terms and names only — no formulas, numbers or sentences; singular form.
-- Record meaning, conditions, exceptions and process order precisely; never compress a formula or definition into a vague gist. Keep the source's own examples and numbers exactly — the writer builds on them.
+- Record meaning, conditions, exceptions and process order precisely. Keep inputs, intermediate reasoning, results and interpretation from worked examples. When a topic recurs, record any new condition, counterexample or exception even if most of the wording repeats. Flag missing reasoning in `# Gaps` and leave additions to the plan.
 - Visual meaning counts: describe what a diagram/table teaches, not what it looks like.
 - Do not editorialise, reorder, or write learner prose here. Read the source once, top to bottom.
 - If the source cannot be read — also a `.pptx`/`.docx` for which you were given no `read` file (its pre-extraction failed) — write the file anyway with an `# Error` section describing the failure and no units.
