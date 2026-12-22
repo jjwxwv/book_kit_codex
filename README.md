@@ -10,21 +10,21 @@
 
 ```powershell
 codex plugin marketplace add .
-codex plugin add book-kit@jjwxwv-books-v2
-codex plugin list
+codex plugin add book-kit@jjwxwv
+codex plugin list -m jjwxwv
 ```
 
 เปิดแชตใหม่ในโฟลเดอร์ที่จะทำหนังสือ หากยังไม่เห็นปลั๊กอินให้เปิดแอปใหม่แล้วตรวจว่า Book Kit เปิดใช้งานอยู่ เก็บโฟลเดอร์ marketplace ไว้ที่เดิมเพื่ออัปเดตในภายหลัง ดู [คู่มือการติดตั้งปลั๊กอินของ OpenAI](https://developers.openai.com/plugins/build/plugins) และ [การตั้งค่า custom agents](https://developers.openai.com/codex/subagents/)
 
 **หากต้องการอนุมัติผลตรวจผ่านแชต** เปิด `/hooks` ใน Codex CLI ตรวจ [คำสั่งของปลั๊กอิน](plugins/book-kit/hooks/hooks.json) และ [สคริปต์รับคำยืนยัน](plugins/book-kit/skills/book-kit/scripts/decision.py) ก่อนให้ความเชื่อถือ เมื่อคำสั่งเปลี่ยน Codex อาจขอให้ตรวจใหม่ ดู[วิธีจัดการ hook](https://developers.openai.com/codex/hooks/) หรือใช้วิธีผ่าน terminal ในหัวข้อการตรวจและอนุมัติด้านล่าง
 
-**ถ้ามี Book Kit รุ่นเดิม** ชื่อ marketplace ของชุดนี้แยกเป็น `jjwxwv-books-v2` แต่ชื่อทักษะยังเป็น `$book-kit` ให้เลือกปลั๊กอินจาก JJWXWV Books 2 และปิดรุ่นเก่าชั่วคราวหากพบชื่อซ้ำ ไม่ต้องลบโปรเจกต์หนังสือเดิม
+**ถ้าเคยติดตั้งจาก marketplace ชื่อเดิม** ให้เพิ่ม marketplace `jjwxwv` และติดตั้ง `book-kit@jjwxwv` ตามขั้นตอนด้านบน เมื่อเห็น Book Kit จาก `jjwxwv` แล้ว ให้ปิดใช้งานตัวเดิมเพื่อไม่ให้ชื่อทักษะ `$book-kit` ซ้ำกัน ใช้โปรเจกต์หนังสือเดิมต่อได้
 
 ### ติดตั้ง 2.1.2 ฉบับปรับปรุง
 
-ตรวจเวอร์ชันและแหล่งติดตั้งด้วย `codex plugin list -m jjwxwv-books-v2 --json` ก่อนอัปเกรด เปิดแชตใหม่หลังอัปเกรดและเก็บ `.book-state/` ไว้
+ตรวจเวอร์ชันและแหล่งติดตั้งด้วย `codex plugin list -m jjwxwv --json` ก่อนอัปเกรด เปิดแชตใหม่หลังอัปเกรดและเก็บ `.book-state/` ไว้
 
-- ถ้าใช้ marketplace จากโฟลเดอร์ในเครื่อง ให้แตก ZIP ฉบับปรับปรุงลงในโฟลเดอร์เดิม แล้วรัน `codex plugin add book-kit@jjwxwv-books-v2` อีกครั้ง หากใช้ 2.1.2 อยู่ ให้ตรวจไฟล์ `skills/book-kit/scripts/kitlib.py` ของปลั๊กอินที่ติดตั้งด้วย ฉบับนี้มีฟังก์ชัน `goal_requirements` เลขเวอร์ชันเพียงอย่างเดียวแยกสองแพ็กเกจไม่ได้
+- ถ้าใช้ marketplace `jjwxwv` จากโฟลเดอร์ในเครื่อง ให้แตก ZIP ฉบับปรับปรุงลงในโฟลเดอร์เดิม แล้วรัน `codex plugin add book-kit@jjwxwv` อีกครั้ง หากใช้ 2.1.2 อยู่ ให้ตรวจไฟล์ `skills/book-kit/scripts/kitlib.py` ของปลั๊กอินที่ติดตั้งด้วย ฉบับนี้มีฟังก์ชัน `goal_requirements` เลขเวอร์ชันเพียงอย่างเดียวแยกสองแพ็กเกจไม่ได้
 - ครั้งแรกที่สร้างเล่ม Level 2 ด้วยฉบับนี้ ระบบจะนำทุกบทเข้าคิวตรวจความเข้าใจตามลักษณะวิชาเพียงครั้งเดียว รวมถึงเล่มที่ไม่มีโค้ด ระบบเก็บร่างและประวัติการตรวจไว้ จำนวนบทในคิวบอกขอบเขตงานตรวจเท่านั้น
 - เก็บไฟล์ `.book-state/publication.json` เพื่อให้ระบบจำประวัติการลบหัวข้อและการย้ายเลข แม้ผู้อ่านจะข้ามรุ่นที่มีการลบ หากใช้แม่แบบเฉพาะเล่ม ควรตรวจว่ารวมการเปลี่ยนแปลงใน `assets/app.js` ด้วย
 - ถ้าติดตั้งจาก Git ให้ใช้แหล่งเดิมเมื่อเผยแพร่รุ่นใหม่แล้ว การเพิ่มโฟลเดอร์ ZIP เป็น marketplace ชื่อเดียวกันจากคนละแหล่งอาจถูกปฏิเสธ หากต้องการทดลอง ZIP แยกให้ใช้โปรไฟล์ทดสอบของ Codex
