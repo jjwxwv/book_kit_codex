@@ -2,6 +2,10 @@
 
 ## Audit
 
+For any `unclassified_sections` in the scan or validation stats, name the affected legacy IDs and check them using the appropriate reader tasks. A new section without goals is a plan error. A hidden paragraph or list cannot supply content. Check actual visibility in custom themes as well.
+
+For Level 2 pass the chapter's `stats.learning_goals` and its slice to the auditor. On first upgrade include every queued chapter, even without flags or code. Check comprehension independently of coverage and infer each older section's task without changing the plan. On `audit.mechanism` or `audit.understanding`, stop and name the unverified locations. Keep the parts. Do not retry automatically, edit the lesson or count this as a clean inspection. A later review must use the matching snapshot.
+
 If the scan reports `plan_error` or `audit.snapshot_error`, report why the current edition cannot be verified and stop. Keep the previous report as history. For updates include chapters left in `audit.review_chapters` after a successful render. A partial audit clears only the chapters it actually inspected.
 
 Before an audit or recheck, check `extraction_errors`, `audit.incomplete_sources` and validation warnings. If a source has `extraction.error` or the merge returns `audit.incomplete`, report the unreadable sources and stop. Preserve the parts and open findings. Request a readable replacement or export, then update and inspect the new snapshot when requested.
@@ -23,6 +27,8 @@ Use [book_auditor](book-auditor.md) with [content](content.md). Supply `audit.ne
 Run `sync_state.py --merge-audit --audit N --mode full --expect 1 2 3 cross` with the assigned audit number N and actual chapter IDs. Use `--mode scope` for a subset. Do not combine merge with another action. This is the end of the audit.
 
 ## Report and end the turn
+
+For Level 2 report unit coverage separately from subject-specific comprehension checks. Give the scope and any point where a reader must guess, its exact location, the missing explanation and a concrete proposed correction. A validator PASS is a structural result. The number of targeted sections is workload, never a count of defects.
 
 Read the open entries in the merged report for full descriptions and suggested fixes. Distinguish the requested scope from completed inspections, including whether a cross pass ran. Show edition, scope, severity totals and every open ID with location, problem and proposed correction. Include the report path, any limitations and `book/index.html`. For a clean audit, stop. Otherwise show the returned batch reference and ask once in the user's language, for example “ต้องการให้แก้รายการใดหรือไม่? พิมพ์ ‘แก้ A1-B1 ทั้งหมด’ หรือ ‘แก้ A1-B1 F2’ ได้เลย” Then **stop**. If the batch cap was reached, explain the limit and stop. No new audit to bypass the cap.
 

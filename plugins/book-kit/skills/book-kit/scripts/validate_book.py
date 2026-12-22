@@ -58,6 +58,22 @@ STDOUT_LIST_LIMIT = 40
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 
 
+def hidden_evidence(attrs):
+    """Exclude explicit hiding in draft markup. Custom styles still need visual review."""
+    if "hidden" in attrs or (attrs.get("aria-hidden") or "").strip().lower() == "true":
+        return True
+    style = re.sub(r"/\*.*?\*/", "", attrs.get("style") or "", flags=re.S).lower()
+    for declaration in style.split(";"):
+        name, _, value = declaration.partition(":")
+        name, value = name.strip(), value.partition("!")[0].strip()
+        if (name == "display" and value == "none" or
+                name == "visibility" and value in ("hidden", "collapse") or
+                name == "content-visibility" and value == "hidden" or
+                name == "opacity" and re.fullmatch(r"(?:0+\.?0*|\.0+)%?", value)):
+            return True
+    return False
+
+
 class PageScan(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -81,6 +97,12 @@ class PageScan(HTMLParser):
         self._question = None
         self._answer_link = None
         self.sec_text = {}             # own teaching text, excluding headings, children and chapter-end boxes
+        self.sec_prose = {}            # only visible explanations, never a program or its output
+        self.sec_programs = set()
+        self._pre_program = False
+        self._inline_code = 0
+        self._nonprose = []
+        self._hidden = []              # hidden elements do not count towards any teaching requirement
         self._outside = None           # [tag, depth] while inside the chapter summary/recall or a <nav>
         self.formulas = self.formulas_bare = 0
         self.terms = []                # (term, original term) from <strong>term</strong> (original)
@@ -127,6 +149,12 @@ class PageScan(HTMLParser):
         if tag == "main":
             self._main += 1
         if self._main:
+            if self._hidden or tag in ("script", "style", "template", "noscript") or hidden_evidence(a):
+                if not self._hidden and self._cur_sec and self._outside is None:
+                    self.sec_prose.setdefault(self._cur_sec, []).append(("\0", False))
+                if tag not in VOID_TAGS:
+                    self._hidden.append(tag)
+                return
             classes = (a.get("class") or "").split()
             if self._outside is not None:
                 self._outside[1] += 1 if tag == self._outside[0] else 0
@@ -160,6 +188,22 @@ class PageScan(HTMLParser):
                     self.formulas += 1
             if self._outside is None and (tag == "figure" or ("callout" in classes and "example" in classes)):
                 self.sec_examples.add(self._cur_sec)
+            if tag == "code":
+                self._inline_code += 1
+            # Line preservation alone also serves verse and transcripts. Only
+            # semantic code markup (or an explicit plan goal) requests a trace.
+            if tag == "pre":
+                self._pre_program = (not self._nonprose and self._outside is None
+                                     and "mermaid" not in classes and bool(self._cur_sec))
+                if self._pre_program and any(c.startswith("language-") or c == "code" for c in classes):
+                    self.sec_programs.add(self._cur_sec)
+            if tag == "code" and self._pre_program and self._nonprose == ["pre"]:
+                self.sec_programs.add(self._cur_sec)
+            if (tag in ("pre", "samp", "svg", "figure", "figcaption", "nav")
+                    or tag in HEADINGS or tag in self._nonprose):
+                if not self._nonprose and self._cur_sec and self._outside is None:
+                    self.sec_prose.setdefault(self._cur_sec, []).append(("\0", False))
+                self._nonprose.append(tag)
             if tag in ("ol", "ul"):
                 self._lists.append([tag, False])
             elif tag == "li" and self._lists:
@@ -181,6 +225,8 @@ class PageScan(HTMLParser):
             self.hrefs.append(a["href"])
 
     def handle_data(self, data):
+        if self._hidden:
+            return
         if self._answer_link is not None:
             self._answer_link[1].append(data)
         if self._p is not None:
@@ -190,6 +236,8 @@ class PageScan(HTMLParser):
                 self._heading[2].append(data)
             elif self._cur_sec is not None and self._outside is None:
                 self.sec_text.setdefault(self._cur_sec, []).append(data)
+                if not self._nonprose:
+                    self.sec_prose.setdefault(self._cur_sec, []).append(("".join(data.split()), not self._inline_code))
                 if self._lists and self._lists[-1] == ["ol", True] and data.strip():
                     self.sec_has_ol.add(self._cur_sec)
             if self._strong is not None:
@@ -201,6 +249,22 @@ class PageScan(HTMLParser):
                 self._pending_term = None
 
     def handle_endtag(self, tag):
+        if self._hidden:
+            if tag in self._hidden:
+                while self._hidden.pop() != tag:
+                    pass
+                if tag == "main":
+                    self._main -= 1
+                return
+            if tag != "main":
+                return
+            self._hidden.clear()
+        if tag == "pre":
+            self._pre_program = False
+        if tag == "code" and self._inline_code:
+            self._inline_code -= 1
+        if self._nonprose and self._nonprose[-1] == tag:
+            self._nonprose.pop()
         if tag == "p":
             self._close_p()
         if self._main:
@@ -279,7 +343,8 @@ def read_json(path):
         return None
 
 
-def run(root, templates, *, book=None, candidate=None, write_coverage=True, slice_output=None):
+def run(root, templates, *, book=None, candidate=None, write_coverage=True, slice_output=None,
+        mechanism_output=None):
     book = book or os.path.join(root, "book")
     state = os.path.join(root, ".book-state")
     problems, warnings, stats = [], [], {"root": root, "templates": templates, "kit": kitlib.KIT_VERSION}
@@ -319,10 +384,15 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
     plan = {"chapters": [], "omitted": [], "has_omitted": False}
     info = {"pages": {}, "sections": {}, "supplements": {}, "order": {}, "supplement_count": 0}
     by_section = {}
+    expected = {}
     if plan_error:
         fail("plan.missing", plan_error)
     else:
         plan, shape = kitlib.normalize_plan(plan_raw)
+        legacy, goal_errors = kitlib.goal_requirements(root, plan_raw, plan)
+        if legacy:
+            stats["unclassified_sections"] = legacy
+        problems += goal_errors
         problems += shape
         p_problems, p_warnings, info = kitlib.check_plan(plan)
         problems += p_problems
@@ -529,9 +599,9 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
                     fail("book.stale_page", f"{page}: {rel} changed after the page was built — run build_book.py")
                 else:
                     source = Path(kitlib.draft_path(root, cid, level)).read_text(encoding="utf-8")
-                    expected = kitlib.prepare_content(source, names)
+                    rendered = kitlib.prepare_content(source, names)
                     main = re.search(r"<main\b[^>]*>(.*?)</main\s*>", texts[page], re.I | re.S)
-                    if not main or expected not in main.group(1):
+                    if not main or rendered not in main.group(1):
                         fail("book.content", f"{page}: published content differs from {rel}. Rebuild the book.")
                 entry = ledger_inputs.get(cid)
                 unfinished = kitlib.unfinished_sections(briefed_inputs.get(cid), di, Path(root, rel), cid)
@@ -586,6 +656,29 @@ def run(root, templates, *, book=None, candidate=None, write_coverage=True, slic
 
             # structure: the page may contain nothing the plan does not know, in the plan's shape
             plan_ids = info["order"].get(cid, [])
+            if level == 2:
+                # Legacy lessons can contain programs without any analyst annotations.
+                planned = expected.get(f"ch-{cid}.json", {}).get("learning_goals", {})
+                explicit = {s["id"]: s["learning_goals"] for s in chapters[cid]["sections"] if s.get("learning_goals")}
+                for sid in plan_ids:
+                    goals = set(planned.get(sid, []))
+                    if sid in ps.sec_programs:
+                        goals.add("mechanism")
+                    if not goals:
+                        continue
+                    stats.setdefault("learning_goals", {}).setdefault(cid, {})[sid] = sorted(goals)
+                    if "mechanism" in goals:
+                        stats.setdefault("mechanism_sections", {}).setdefault(cid, []).append(sid)
+                    # A quote may cross inline identifiers, but code by itself is not an explanation.
+                    chunks = ps.sec_prose.get(sid, [])
+                    prose = "".join(text for text, _ in chunks)
+                    mask = "".join(text if teaching else " " * len(text) for text, teaching in chunks)
+                    if mechanism_output is not None:
+                        mechanism_output[sid] = (page, prose, mask, sorted(goals), explicit.get(sid, []))
+                    if not any(c.isalnum() for c in mask):
+                        code = "level.mechanism_missing" if "mechanism" in goals else "level.explanation_missing"
+                        warn(code, f"{page}#{kitlib.anchor(sid)}: no explanatory prose for {', '.join(sorted(goals))}. "
+                             "Explain the reasoning in the section body using an example appropriate to the subject.")
             seen_order = []
             for sid, tag, number in ps.sec_seq:
                 if ps.id_count.get(kitlib.anchor(sid), 0) > 1:

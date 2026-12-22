@@ -28,6 +28,8 @@ Use the user's explicit level first. Otherwise map exam review for returning rea
 
 ## Build and incremental update
 
+For Level 2 check coverage and comprehension independently. Use the subject-specific tasks in the content guide, the section's `learning_goals`, prerequisites and learning gaps. Infer the task for unclassified sections, including the first review of an older book. If the writer identifies a missing connection during a build before audit, send that precise gap to the architect for one bounded search across extraction notes. Reuse evidence first. After a plan addition, refresh `sync_state.py --plan` and resume only affected assignments. Stop on an unresolved gap. During an audit or recheck report it and follow the decision gate. Never expand a repair's scope.
+
 On `plan_error` stop and report the unreadable or malformed plan. Preserve it for recovery. If `audit.snapshot_error` or `audit.stale` is present, describe the prior verdict as historical and do not offer approval. On `renumber_cancelled` the proposed numbering was discarded. Correct the reported problem against the original IDs before retrying.
 
 Report `extraction_errors` with exact source paths. A build with `extraction.error` is an incomplete preview. Show which sources to replace or re-export and stop before any audit or approval. Never claim complete coverage. On `removed_audit_targets`, explain which findings lost their targets. Preserve the old reports. An active batch targeting removed material must stop for the user's decision.

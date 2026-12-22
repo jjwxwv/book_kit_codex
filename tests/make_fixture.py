@@ -113,6 +113,10 @@ def source_text(src, units):
 
 def make_project(dest, level=2, palette=None):
     os.makedirs(dest, exist_ok=True)
+    # Import the pre-goals statistics plan exactly as an existing project.
+    plan_dir = os.path.join(dest, ".book-state", "plan")
+    os.makedirs(plan_dir, exist_ok=True)
+    shutil.copyfile(os.path.join(FIX, "plan", "book-plan.json"), os.path.join(plan_dir, "book-plan.json"))
     r = run("init_project.py", "--title", TITLE, root=dest)
     if r.returncode != 0:
         raise RuntimeError("init failed: " + r.stderr)
@@ -120,8 +124,6 @@ def make_project(dest, level=2, palette=None):
                author="เรียบเรียงจากเอกสารประกอบการสอน")
     if palette:
         set_config(dest, palette=palette)
-    shutil.copyfile(os.path.join(FIX, "plan", "book-plan.json"),
-                    os.path.join(dest, ".book-state", "plan", "book-plan.json"))
     for src, (ext, chapter, units) in SOURCES.items():
         write(os.path.join(dest, *src.split("/")), source_text(src, units))
         write(os.path.join(dest, ".book-state", "extractions", *ext.split("/")),

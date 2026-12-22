@@ -37,6 +37,7 @@ import re
 import shutil
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from datetime import date, datetime, timezone
 
@@ -44,7 +45,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kitlib  # noqa: E402
 
 SEVERITIES = ("critical", "major", "minor")
-FINDING_TYPES = ("accuracy", "coverage", "extraction", "level", "clarity", "consistency", "supplement", "ui")
+FINDING_TYPES = ("accuracy", "coverage", "extraction", "level", "mechanism", "understanding",
+                 "clarity", "consistency", "supplement", "ui")
+LEARNING_GAP_TYPES = ("mechanism", "understanding", "supplement", "extraction", "coverage")
 
 
 def read_json(path, default=None):
@@ -203,6 +206,22 @@ def reserve_removed_sections(root, plan, mapping):
         used.add(mapping[sid])
 
 
+def renumber_pairs(entries, out):
+    """Preserve duplicate source IDs until conflicting requests have been rejected."""
+    pairs = {}
+    for item in entries:
+        old, sep, new = item.partition("=")
+        old, new = old.strip(), new.strip()
+        if not sep or not old or not new:
+            out["problems"].append({"code": "renumber.map", "detail": f"{item!r} is not old=new"})
+        elif old in pairs and pairs[old] != new:
+            out["problems"].append({"code": "renumber.map",
+                                    "detail": f"{old} has conflicting destinations {pairs[old]} and {new}."})
+        else:
+            pairs[old] = new
+    return pairs
+
+
 def renumber(root, mapping, out):
     """Apply {old id: new id} (chapters and/or sections) to the plan, every level's drafts and
     ledgers, and the extraction frontmatter. All-or-nothing: validates first, then writes."""
@@ -214,7 +233,8 @@ def renumber(root, mapping, out):
         if not id_re.fullmatch(a) or not id_re.fullmatch(b) or a.count(".") != b.count("."):
             out["problems"].append({"code": "renumber.map", "detail": f"{a}={b}: ids must be dotted numbers of the same depth"})
             return False
-        if "." in a and a.split(".")[0] != b.split(".")[0] and a.split(".")[0] not in mapping:
+        old_chapter, new_chapter = a.split(".")[0], b.split(".")[0]
+        if "." in a and mapping.get(old_chapter, old_chapter) != new_chapter:
             out["problems"].append({"code": "renumber.map",
                                     "detail": f"{a}={b}: a section cannot move to another chapter by renumbering"})
             return False
@@ -226,6 +246,17 @@ def renumber(root, mapping, out):
     # what every draft was written from is settled under the old ids first, so the renumbering
     # can never be mistaken for (or hide) a change of content
     old_plan, shape = kitlib.normalize_plan(plan)
+    legacy, goal_errors = kitlib.goal_requirements(root, plan, old_plan)
+    if goal_errors:
+        out["problems"].extend(goal_errors)
+        return False
+    live = {ch["id"] for ch in old_plan["chapters"]}
+    live.update(s["id"] for ch in old_plan["chapters"] for s in ch["sections"])
+    unknown = sorted(mapping.keys() - live)
+    if unknown:
+        out["problems"].append({"code": "renumber.map",
+                                "detail": "No chapter or section to renumber: " + ", ".join(unknown)})
+        return False
     requested = set(mapping)
     reserve_removed_sections(root, old_plan, mapping)
     displaced = mapping.keys() - requested
@@ -263,6 +294,10 @@ def renumber(root, mapping, out):
             if not isinstance(s, dict):
                 continue
             s["id"] = m(s.get("id", ""))
+            if isinstance(s.get("prerequisites"), list):
+                s["prerequisites"] = [m(x) if isinstance(x, str) else x for x in s["prerequisites"]]
+            elif isinstance(s.get("prerequisites"), str):
+                s["prerequisites"] = [m(s["prerequisites"])]
             for sp in s.get("supplements") or []:
                 if isinstance(sp, dict) and isinstance(sp.get("id"), str):
                     sp["id"] = re.sub(r"^S-(\d+(?:\.\d+)*)-", lambda mo: f"S-{m(mo.group(1))}-", sp["id"])
@@ -371,6 +406,7 @@ def renumber(root, mapping, out):
     for epath, e in kitlib.extraction_index(root).items():
         if e["chapter"] in mapping and "." not in e["chapter"]:
             kitlib.update_frontmatter(e["path"], {"chapter": f'"{mapping[e["chapter"]]}"'})
+    write_json(kitlib.legacy_goals_path(root), sorted(m(sid) for sid in legacy))
     write_json(kitlib.plan_path(root), plan)
     out.setdefault("renumbered", []).append(mapping)
     if renamed:
@@ -814,12 +850,33 @@ def do_plan(root, out, rewrite=False):
     sources, unsupported = kitlib.walk_sources(root)
     shas = kitlib.source_shas(sources)
     plan = kitlib.normalize_plan(plan_raw)[0]
+    _, goal_errors = kitlib.goal_requirements(root, plan_raw, plan)
+    if goal_errors:
+        out["problems"].extend(goal_errors)
+        return
     drift, notes = kitlib.chapter_drift(plan, kitlib.extraction_index(root), shas)
     args = (rewrite, sources, unsupported, shas, drift, notes)
     if not drift and not plan["renumber_request"]:
         return apply_plan(root, root, out, *args)
     # Validate the entire transition, including coverage and open audits, away
     # from live drafts. Source documents and Office caches stay read-only.
+    staged_transition(root, out, lambda work, result: apply_plan(work, root, result, *args))
+
+
+def direct_renumber(root, pairs, out):
+    def apply(work, result):
+        if not renumber(work, pairs, result):
+            return
+        raw, error = kitlib.load_plan(work)
+        if error:
+            result["problems"].append({"code": "renumber.plan", "detail": error})
+            return
+        plan, shape = kitlib.normalize_plan(raw)
+        result["problems"].extend(shape + kitlib.check_plan(plan)[0])
+    staged_transition(root, out, apply)
+
+
+def staged_transition(root, out, action):
     state = Path(root, ".book-state")
     with tempfile.TemporaryDirectory(dir=root, prefix=".book-plan-") as work:
         stage = Path(work, ".book-state")
@@ -829,7 +886,7 @@ def do_plan(root, out, rewrite=False):
             shutil.copyfile(state / rel, stage / rel)
         shutil.copyfile(Path(root, "book.config.json"), Path(work, "book.config.json"))
         result = {"problems": [], "warnings": []}
-        apply_plan(work, root, result, *args)
+        action(work, result)
         if result["problems"]:
             out.update(problems=result["problems"], warnings=result["warnings"], renumber_cancelled=True)
             return
@@ -870,17 +927,17 @@ def apply_plan(root, source_root, out, rewrite, sources, unsupported, shas, drif
         out["chapters_sorted"] = [str(ch.get("id", "")) for ch in plan_raw["chapters"] if isinstance(ch, dict)]
     req = kitlib.normalize_plan(plan_raw)[0]["renumber_request"]
     if req:
-        pairs = {}
-        for item in req:
-            a, sep, b = item.partition("=")
-            if not sep:
-                out["problems"].append({"code": "renumber.map", "detail": f"renumber_request entry {item!r} is not old=new"})
-                return
-            pairs[a.strip()] = b.strip()
-        if not renumber(root, pairs, out):
+        pairs = renumber_pairs(req, out)
+        if out["problems"] or not renumber(root, pairs, out):
             return
         plan_raw, _ = kitlib.load_plan(root)
     plan, shape = kitlib.normalize_plan(plan_raw)
+    legacy, goal_errors = kitlib.goal_requirements(root, plan_raw, plan)
+    if goal_errors:
+        out["problems"].extend(goal_errors)
+        return
+    if legacy:
+        out["unclassified_sections"] = legacy
     ext_idx = kitlib.extraction_index(root)
     _, _, stale, _ = kitlib.check_extractions(source_root, sources, ext_idx, unsupported)
     kitlib.refresh_unit_sources(root, sources, shas, ext_idx, source_root=source_root)
@@ -897,6 +954,7 @@ def apply_plan(root, source_root, out, rewrite, sources, unsupported, shas, drif
         # the same number later must start without a draft, never on its predecessor's text
         if not reconcile_pending_audits(root, plan, out):
             return
+        write_json(kitlib.legacy_goals_path(root), legacy)
         retired = kitlib.retire_drafts(root, plan)
         if retired:
             out["drafts_retired"] = out.get("drafts_retired", []) + retired
@@ -954,16 +1012,132 @@ def _next_id(findings):
     return max([int(str(f.get("id", "F0"))[1:]) for f in findings if re.fullmatch(r"F\d+", str(f.get("id", "")))] + [0]) + 1
 
 
-def audit_validation(root, out):
+def audit_validation(root, out, mechanisms):
     """Drafts may be previewed with extraction warnings. Never sign off on missing evidence."""
     import validate_book
-    problems, warnings, _ = validate_book.run(root, kitlib.resolve_templates(root), write_coverage=False)
+    problems, warnings, _ = validate_book.run(root, kitlib.resolve_templates(root), write_coverage=False,
+                                              mechanism_output=mechanisms)
     missing = [w["detail"] for w in warnings if w["code"] == "extraction.error"]
     if missing:
         out["problems"].append({"code": "audit.incomplete", "detail": "Unreadable sources. Restore the evidence "
                                 "and update the book before a fresh inspection. Audit parts preserved.",
                                 "extractions": missing})
     return problems
+
+
+def comparison_text(text):
+    """Ignore editorial spacing and punctuation, preserving operators and numeric notation."""
+    text = unicodedata.normalize("NFC", text).casefold()
+    text = re.sub(r"(?<!\d)[.,:]|[.,:](?!\d)", "", text)
+    return "".join(c for c in text if not c.isspace() and c not in "!?;“”‘’\"'…，、。！？；：«»"
+                   and unicodedata.category(c) != "Cf")
+
+
+def citation_span(excerpt, prose, mask):
+    """Extreme matches suffice to find two independent occurrences in repeated passages."""
+    if not 8 <= len(excerpt) <= 200 or "\0" in excerpt:
+        return None
+    first = last = None
+    for m in re.finditer(re.escape(excerpt), prose):
+        if any(c.isalnum() for c in mask[m.start():m.end()]):
+            if first is None:
+                first = m.start()
+            last = m.start()
+    return None if first is None else (first, last, len(excerpt))
+
+
+def independent_spans(a, b):
+    # Accept a short common phrase, but not two slightly shifted copies of a passage.
+    overlap = min(a[0] + a[2] - b[1], b[0] + b[2] - a[1])
+    return 5 * overlap < 4 * min(a[2], b[2])
+
+
+def check_learning(targets, parts, findings, out, *, only=None):
+    """Check evidence provenance per learning goal. The auditor still judges meaning."""
+    gaps = {(f.get("part"), f.get("location")) for f in findings
+            if f.get("type") in LEARNING_GAP_TYPES
+            and f.get("severity") in ("major", "critical") and f.get("description") and f.get("suggested_fix")}
+    checked = {}
+    for sid, (page, prose, mask, goals, explicit) in targets.items():
+        owner = "ch-" + sid.split(".")[0]
+        location = page + "#" + kitlib.anchor(sid)
+        if owner not in parts or (only is not None and location not in only) or (owner, location) in gaps:
+            continue
+        part = parts[owner]
+        evidence = kitlib._obj(kitlib._obj(part, "understanding"), sid)
+        comparable = comparison_text(prose) if explicit else ""
+        for goal in goals:
+            # Keep the 2.1.2 callback format readable alongside subject-specific evidence.
+            if goal == "mechanism":
+                item = kitlib._obj(kitlib._obj(part, "mechanisms"), sid)
+            else:
+                item = kitlib._obj(evidence, goal)
+            quotes = []
+            spans = []
+            for key in kitlib.GOAL_EVIDENCE[goal]:
+                quote = item.get(key)
+                excerpt = "".join(quote.split()) if isinstance(quote, str) else ""
+                span = citation_span(excerpt, prose, mask)
+                normalized = comparison_text(excerpt)
+                if (span is None or not normalized or any(normalized in prev or prev in normalized for prev in quotes)
+                        or any(not independent_spans(prev, span) for prev in spans)):
+                    code = "audit.mechanism" if goal == "mechanism" else "audit.understanding"
+                    out["problems"].append({"code": code, "detail":
+                        f"{location}: missing or unverifiable {goal}.{key} evidence. Cite two distinct prose "
+                        "excerpts from this section or report the exact missing explanation and a suggested fix."})
+                    break
+                spans.append(span)
+                quotes.append(normalized)
+            else:
+                pair = {k: " ".join(item[k].split()) for k in kitlib.GOAL_EVIDENCE[goal]}
+                if goal in explicit:
+                    # Ask the reviewer to reconstruct the answer, not just select quotations.
+                    # Old unclassified mechanism reports retain their two-excerpt contract.
+                    answer = item.get("answer")
+                    compact = "".join(answer.split()) if isinstance(answer, str) else ""
+                    response = comparison_text(compact)
+                    if (not 8 <= len(compact) <= 400 or not any(c.isalnum() for c in response)
+                            or response in comparable or response in ("".join(quotes), "".join(reversed(quotes)))):
+                        out["problems"].append({"code": "audit.understanding", "detail":
+                            f"{location}: explain the {goal} answer in your own words using the two excerpts."})
+                        continue
+                    pair["answer"] = " ".join(answer.split())
+                checked[sid, goal] = pair
+    return checked
+
+
+def check_reused_answers(checked, prior, out):
+    """Catch copy/paste across different tasks, including a scoped pass on the same edition."""
+    if not checked:
+        return
+    seen = {}
+    for sid, goals in kitlib._obj(prior, "understanding").items():
+        if isinstance(goals, dict):
+            for goal, item in goals.items():
+                if isinstance(item, dict) and isinstance(item.get("answer"), str):
+                    seen.setdefault(comparison_text(item["answer"]), set()).add((sid, goal))
+    for sid, item in kitlib._obj(prior, "mechanisms").items():
+        if isinstance(item, dict) and isinstance(item.get("answer"), str):
+            seen.setdefault(comparison_text(item["answer"]), set()).add((sid, "mechanism"))
+    for (sid, goal), item in checked.items():
+        if "answer" not in item:
+            continue
+        uses = seen.setdefault(comparison_text(item["answer"]), set())
+        for other, task in sorted(uses):
+            if other != sid and task != goal:
+                out["problems"].append({"code": "audit.understanding", "detail":
+                    f"Section {sid} ({goal}) repeats the answer for {other} ({task}). "
+                    "Explain the conclusion supported by this section's evidence."})
+                break
+        uses.add((sid, goal))
+
+
+def record_learning(report, checked):
+    for (sid, goal), item in checked.items():
+        if goal == "mechanism":
+            report.setdefault("mechanisms", {})[sid] = item
+        else:
+            report.setdefault("understanding", {}).setdefault(sid, {})[goal] = item
 
 
 def do_recheck(root, out, n, path, cfg):
@@ -1004,7 +1178,8 @@ def do_recheck(root, out, n, path, cfg):
         out["problems"].append({"code": "audit.snapshot", "detail": "Recheck was not made against this edition. Preserve the batch and recheck the current files."})
         return
     # A prior PASS may refer to a different draft or page. Revalidate the actual files now.
-    problems = audit_validation(root, out)
+    mechanisms = {}
+    problems = audit_validation(root, out, mechanisms)
     if out["problems"]:
         return
     if problems:
@@ -1067,6 +1242,16 @@ def do_recheck(root, out, n, path, cfg):
     for i, f in enumerate(new):
         report["findings"].append(dict({"id": f"F{nxt + i}"}, **f, resolution="open"))
     open_now = [f for f in report["findings"] if isinstance(f, dict) and _open(f)]
+    # Replacement passes cover their whole chapter. An ordinary recheck is
+    # restricted to the exact previously reported locations now claimed fixed.
+    checked = check_learning(mechanisms, replacements, open_now, out)
+    resolved = [by_id[fid] for fid in fixed if by_id[fid].get("type") in LEARNING_GAP_TYPES]
+    checked.update(check_learning(mechanisms, {_finding_part(f): part for f in resolved}, open_now, out,
+                                    only={f.get("location") for f in resolved}))
+    check_reused_answers(checked, report, out)
+    if out["problems"]:
+        return
+    record_learning(report, checked)
     report["status"] = "pending_approval" if open_now else "applied"
     report["inputs"] = kitlib.audit_inputs(root, level)
     if snapshot != kitlib.audit_snapshot(root, level, report["inputs"]):
@@ -1131,6 +1316,7 @@ def do_merge_audit(root, out, expect, mode, number):
     snapshot = kitlib.audit_snapshot(root, level, inputs)
     findings, reads, labels = [], [], []
     inspected = []
+    chapter_parts = {}
     verdicts, disputed = {}, set()
     prior_n, prior = kitlib.audit_latest(root, level)
     owners = {f["id"]: _finding_part(f) for f in (prior or {}).get("findings", []) if _open(f)}
@@ -1178,6 +1364,8 @@ def do_merge_audit(root, out, expect, mode, number):
             synthetic(label, f"{label} exceeded its source spot-check budget of {budgets.get(cid, 0)}")
         else:
             inspected.append(label)
+            if cid and level == 2:
+                chapter_parts[label] = data
         reads.extend(r for r in checks if isinstance(r, dict))
         for v in data.get("prior", []):
             token = str(v.get("id", "")) if isinstance(v, dict) else ""
@@ -1279,7 +1467,8 @@ def do_merge_audit(root, out, expect, mode, number):
               "summary": summary, "sourceReads": reads,
               "findings": [dict({"id": f["id"]}, **{k: v for k, v in f.items() if k != "id"}) for f in findings]}
     path = os.path.join(adir, f"audit-{n}.json")
-    problems = audit_validation(root, out)
+    mechanisms = {}
+    problems = audit_validation(root, out, mechanisms)
     if out["problems"]:
         return
     # An audit may report a problem in the book, but its inspection evidence must be current.
@@ -1288,6 +1477,11 @@ def do_merge_audit(root, out, expect, mode, number):
         out["problems"].append({"code": "audit.validation", "detail": "Incomplete evidence or invalid book."})
         out["problems"].extend(blocking)
         return
+    checked = check_learning(mechanisms, chapter_parts, findings, out)
+    check_reused_answers(checked, prior if prior and prior.get("snapshot") == snapshot else None, out)
+    if out["problems"]:
+        return
+    record_learning(report, checked)
     if snapshot != kitlib.audit_snapshot(root, level):
         out["problems"].append({"code": "audit.snapshot", "detail": "Files changed before publication."})
         return
@@ -1435,14 +1629,9 @@ def main():
         if args.sources:
             do_sources(root, out)
         if args.renumber:
-            pairs = {}
-            for item in args.renumber:
-                a, sep, b = item.partition("=")
-                if not sep:
-                    out["problems"].append({"code": "renumber.map", "detail": f"{item!r} is not old=new"})
-                pairs[a.strip()] = b.strip()
+            pairs = renumber_pairs(args.renumber, out)
             if not out["problems"]:
-                renumber(root, pairs, out)
+                direct_renumber(root, pairs, out)
         if args.stamp and not out['problems']:
             do_stamp(root, out)
         if args.plan and not out['problems']:

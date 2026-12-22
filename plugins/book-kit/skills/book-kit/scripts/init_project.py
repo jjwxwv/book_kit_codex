@@ -23,6 +23,18 @@ def initialize(root, title, level):
         if not folder.is_dir():
             folder.mkdir(parents=True, exist_ok=True)
             result["created"].append(name + "/")
+    policy = kitlib.legacy_goals_path(root)
+    if not policy.exists():
+        existing, _ = kitlib.load_plan(root)
+        if existing is not None or not Path(kitlib.plan_path(root)).exists():
+            existing = existing if existing is not None else {"chapters": []}
+            plan, shape = kitlib.normalize_plan(existing)
+            legacy, issues = kitlib.goal_requirements(root, existing, plan)
+            if not shape and not issues:
+                with policy.open("x", encoding="utf-8") as handle:
+                    json.dump(legacy, handle, indent=1)
+                    handle.write("\n")
+                result["created"].append(policy.relative_to(root).as_posix())
     for source in sorted(SCAFFOLD.rglob("*")):
         if not source.is_file():
             continue

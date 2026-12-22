@@ -2,8 +2,10 @@
 
 | Path | What | Written by |
 |---|---|---|
+| `plan/legacy-goals.json` | Existing section IDs still awaiting classification. New sections must specify their learning goals. | Project initialization and plan sync |
 | `manifest.json` | committed SHA-256 of every source | `scan_sources.py --commit` |
 | `publication.json` | Stable reading-progress key, draft hashes at publication and chapters awaiting inspection for each level. Keep this file when moving the book. | `build_book.py` and `sync_state.py --merge-audit` |
+| `validate-report.json` | Structural checks and warnings. See `stats.learning_goals` for Level 2 targets and `stats.unclassified_sections` for older material to assess. | `validate_book.py` |
 | `extracted-office/` | pptx/docx → markdown cache, and wrapped copies of text sources with over-long lines (keyed by SHA and extractor version) | `extract_office.py` |
 | `extractions/<ch>/*.md` | per-source semantic extraction — the ground truth for all downstream agents, independent of the summary level. Fresh notes carry the scan’s `read_id`. Stamping requires an exact match with the current source. Frontmatter (`sha256`, `units`, `pages`/`slides`/`lines`, `extractor`) is stamped by `sync_state.py --stamp` | source-analyst (+ stamp) |
 | `unit-sources.json` | for every unit that locates one run of lines or slides: a hash of the part of the file it was read from, and of what the unit says — how the kit proves, after a source edit, which units are untouched (no re-read, no rewrite) | `sync_state.py --stamp` / `--plan` |
@@ -17,7 +19,6 @@
 | `audits/audit-<n>.json` | audit report; `status`: pending_approval → approved/declined → applied (or clean; `superseded` once a later report has taken over its open findings). `audit-<n>.part-*.json` exist only while an audit or a recheck runs. A report is about the edition of one level (`level`); each level has its own line of reports | book-auditor parts, merged by `sync_state.py --merge-audit`; status changes by `--set-audit` |
 | `audits/decision.json` | one-use decision for the batch and selected findings, report digest and timestamp. Valid for 30 minutes. Do not create or edit manually. | UserPromptSubmit hook or interactive user confirmation |
 | `pdf/<hash>/page-<n>.png` | disposable rendered PDF pages for visual review | `pdf_pages.py --render` |
-| `validate-report.json` | latest mechanical validation result (complete lists) | `validate_book.py` |
 
 `book/` (next to this folder) is generated from the drafts by `build_book.py` — never edit it by hand.
 

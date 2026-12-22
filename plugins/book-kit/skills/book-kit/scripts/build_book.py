@@ -114,6 +114,40 @@ def slugify(title):
     return re.sub(r"-{2,}", "-", "".join(out)).strip("-")[:80] or "book"
 
 
+def progress_history(publication, book_dir, sections, plan):
+    """Preserve deletions between moves for readers who skip a published edition."""
+    moves = [h["map"] for h in plan["idHistory"]]
+    current = {s["id"] for s in sections}
+    prior = kitlib._obj(publication, "progress")
+    if not prior:
+        # First upgrade: recover the last visible IDs before overwriting the HTML.
+        try:
+            old = kitlib.book_metadata(book_dir)
+            prior = {"ids": [s["id"] for s in old["sections"]], "history": old["idHistory"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            prior = {}
+    history, ids = prior.get("history"), prior.get("ids")
+    if not (isinstance(history, list) and all(isinstance(m, dict) for m in history)
+            and isinstance(ids, list) and all(isinstance(s, str) for s in ids)):
+        history, ids = [], []
+    previous_moves = [m for m in history if "$removed" not in m]
+    if moves[:len(previous_moves)] != previous_moves:
+        # A replacement plan has no reliable link to the old numbering.
+        history, ids, previous_moves = [], [], []
+    remaining = moves[len(previous_moves):]
+    destinations = {sid: sid for sid in ids}
+    for mapping in remaining:
+        destinations = {sid: kitlib.remap_id(dest, mapping) for sid, dest in destinations.items()}
+    incoming = {dest for sid, dest in destinations.items() if sid != dest}
+    removed = sorted(sid for sid, dest in destinations.items()
+                     if dest not in current or (sid == dest and dest in incoming))
+    if removed:
+        history.append({"$removed": removed})
+    history.extend(remaining)
+    publication["progress"] = {"ids": sorted(current), "history": history}
+    return history
+
+
 def existing_slug(book_dir):
     """Keep the slug of an already-built book so readers' progress (localStorage) survives rebuilds."""
     try:
@@ -502,7 +536,7 @@ def main():
         "pages": pages, "sections": sections,
         # every renumbering of chapters/sections, oldest first: app.js moves a reader's stored
         # progress to the new ids instead of attributing it to whatever took the old number
-        "idHistory": [h["map"] for h in plan_norm["idHistory"]],
+        "idHistory": progress_history(publication, book_dir, sections, plan_norm),
         "t": {k: S[k] for k in kitlib.JS_KEYS},
     }
 
@@ -531,7 +565,7 @@ def main():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
             slices = {}
-            problems, notes, _ = validate_book.run(
+            problems, notes, stats = validate_book.run(
                 root, templates, book=stage, candidate=(ledger, briefed), write_coverage=False, slice_output=slices)
             errors.extend(problems)
             _, active = kitlib.audit_latest(root, level)
@@ -545,10 +579,22 @@ def main():
                 return int(bool(errors))
             pending = set(kitlib.pending_review(publication, level))
             pending.update(ch["id"] for ch in kitlib.edited_drafts(root, level, for_scan=True))
+            # A legacy book can have no program or goal annotations at all. Queue its
+            # first subject-aware review once, without changing a draft or an audit.
+            prior = kitlib._obj(publication, f"L{level}")
+            if level == 2 and prior.get("learning_review") != 2:
+                pending.update(ch["id"] for ch in chapters)
+            targets = stats.get("mechanism_sections", {})
+            previous = kitlib._obj(prior, "mechanism_sections")
+            pending.update(cid for cid, ids in targets.items() if ids != previous.get(cid))
             publication[f"L{level}"] = {
                 "drafts": {cid: sha for cid, (_, sha) in drafts.items()},
                 "pending": [ch["id"] for ch in chapters if ch["id"] in pending],
             }
+            if targets:
+                publication[f"L{level}"]["mechanism_sections"] = targets
+            if level == 2:
+                publication["L2"]["learning_review"] = 2
             written, removed = publish(Path(book_dir), stage, Path(work) / "backup", outputs, publication)
     except (ValueError, OSError) as exc:
         summary.update(status="ERROR", errors=[{"code": "build.stage", "detail": str(exc)}])

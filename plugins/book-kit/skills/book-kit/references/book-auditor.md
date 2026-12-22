@@ -26,7 +26,27 @@ Copy the pre-inspection `audit_snapshot` supplied by the orchestrator exactly in
 
 **Source spot-checks.** You may open at most the number of exact source locations the orchestrator gives you (`sources/<file>` at a specific page or line range; for a `.pptx`/`.docx`, or a text source located by `[l.…]` of a wrapped copy, the pre-extracted file `.book-state/extracted-office/<first 12 characters of the extraction's sha256>.md` at that slide or those lines; never browse or bulk-read). Use them (a) when a critical/important claim cannot be verified from the extraction, and (b) with what is left, up to two, to **sample the extraction itself**: pick the highest-risk critical units — formulas, numbers, conditions — and compare the unit with its source location. An extraction that disagrees with its source is a finding of type `extraction` (`critical`), with the `source` field naming file and location; the book cannot be right where its extraction is wrong. Log every spot-check in `sourceReads`.
 
+#### Level 2 comprehension
+
+Use the content guide's reader tasks, one section at a time. Close later chapters and reconstruct the answer from what was taught so far. Test every material example, prerequisite and gap, including merged units. For unclassified legacy lessons infer the task, including non-code material. Do not change the plan or require a causal story for a definition or a poem. For actual mechanisms trace inputs, triggers, implicit steps, effects, limits and a changed condition. Check that the citations really support the answer. Generic statements that a topic is important are insufficient.
+
+Use `stats.learning_goals[chapter]` in `.book-state/validate-report.json` for the evidence required by the script. The chapter slice shows which goals the plan explicitly assigned. For each listed goal, do the following.
+
+- Use the two field names from the content table. Quote two distinct, contiguous excerpts of the section's own explanatory prose, 8-200 non-space characters each. Exclude headings, hidden material, code blocks, figures and captions, child sections and chapter-end material. Include inline identifiers when needed. Check visibility in the rendered book if custom styles could hide the text.
+- Include an `answer` in your own words for each explicit `learning_goals` entry. Use 8-400 non-space characters. Identify the local evidence and explain why it supports this answer. Reject answers about a different example or subject. Quoting nearly the same span twice, adding punctuation or joining excerpts does not demonstrate understanding. The script checks provenance and format. You judge the reasoning.
+- Use `understanding[section][goal]` for all goals except `mechanism`. Put a mechanism in `mechanisms[section]` as in 2.1.2. For mechanisms inferred only from earlier flags or code blocks the two excerpts suffice in the file. Always test the reasoning.
+- If a learner must guess or cannot see the explanation, report a `major` or `critical` finding at the exact `page.html#sec-...`. Use type `understanding` or `mechanism`, or `supplement`, `coverage` or `extraction` for these underlying causes. Describe the missing connection and its consequences, and give a precise remedy and a test in `suggested_fix`. Report all gaps in that section instead of certifying it. Retain prior verdicts for previously open issues. Also report gaps outside the list.
+
+Example fields for two hypothetical sections, using actual excerpts only when present:
+
+```json
+{"understanding":{"2.1":{"history":{"source":"The diary records crossing the bridge on day eight","inference":"The construction date remains unknown","answer":"The bridge already existed by day eight, but the crossing could have happened much later than its construction."}}},
+ "mechanisms":{"3.1":{"flow":"The handler receives the stored number","change":"A disabled button stops before calling the handler","answer":"With the button disabled, pressing it cannot print the number."}}}
+```
+
 ### `cross` — the book as a whole → `.book-state/audits/audit-<n>.part-cross.json`
+
+For a dependency across chapters, open only the cited earlier passage and the point of use. Verify that the earlier text teaches the needed operation and that the later text explains the connection. A forward reference leaves a beginner without the prerequisite. Check the architect searched for existing evidence before recommending additions.
 
 Check omissions across the whole plan, including sources with no assigned section. Verify the claimed destination of `covered_elsewhere` cases and the boundary for `out_of_scope` cases. Review free-text reasons in older plans too. Check the specific evidence for doubtful omissions and any `coverage.priority_omitted` or `coverage.brevity_reason` warning. A term such as L2 regularization may describe the subject. An absence of warnings cannot establish coverage.
 
@@ -43,6 +63,8 @@ Use the exact batch reference and numeric level supplied by the orchestrator. Al
 ```
 
 `results` has one entry per finding you were given; `findings` holds only fix-introduced problems, in the format below.
+
+For Level 2, include the required `understanding` and/or `mechanisms` evidence at the top level of a recheck when closing an understanding, mechanism, supplement, coverage or extraction finding at a listed target. Supply only the approved scope. For a replacement chapter put its pairs in that chapter's `replacementParts` entry. If the gap persists, return `still_open` with the reason.
 
 ### Replacing a missing inspection
 
@@ -70,7 +92,7 @@ When an approved finding has `requires_part`, run the named chapter or cross ins
 }
 ```
 
-`level` is the level you were told to audit (a part made for another level than `content.level` counts as no audit); `prior` is present only when you were given prior findings. For cross use `"mode": "cross"` and omit `chapter`. For a chapter include the numeric chapter ID as a string. Report prior verdicts only for the assigned part, once per ID. Write the file even when `findings` is empty — a missing part file is reported as an unaudited chapter. No ids, no status: a script merges the parts, numbers the findings and writes the report. Severity: `critical` = wrong or lost meaning of critical content, or a requirement violation; `major` = an accuracy/coverage/clarity/level problem that misleads or blocks learning; `minor` = polish. Types: `accuracy | coverage | extraction | level | clarity | consistency | supplement | ui`. `location` is the built page and anchor (`ch-2.html#sec-2-2-1`), so the user can open it. For a chapter finding use the assigned page and its exact planned anchor. Never put a different chapter in the location. For a cross-book issue list each affected chapter page in the location. Start an extraction finding’s source field with the exact source path, then a space and its locator.
+`level` is the level you were told to audit (a part made for another level than `content.level` counts as no audit); `prior` is present only when you were given prior findings. For cross use `"mode": "cross"` and omit `chapter`. For a chapter include the numeric chapter ID as a string. Report prior verdicts only for the assigned part, once per ID. Write the file even when `findings` is empty — a missing part file is reported as an unaudited chapter. No ids, no status: a script merges the parts, numbers the findings and writes the report. Severity: `critical` = wrong or lost meaning of critical content, or a requirement violation; `major` = an accuracy/coverage/clarity/level problem that misleads or blocks learning; `minor` = polish. Use one of `accuracy | coverage | extraction | level | mechanism | understanding | clarity | consistency | supplement | ui`. `location` is the built page and anchor (`ch-2.html#sec-2-2-1`), so the user can open it. For a chapter finding use the assigned page and its exact planned anchor. Never put a different chapter in the location. For a cross-book issue list each affected chapter page in the location. Start an extraction finding’s source field with the exact source path, then a space and its locator.
 
 ## Final report to the orchestrator
 

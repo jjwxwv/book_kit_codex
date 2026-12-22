@@ -44,7 +44,8 @@ chapter: "2"
 ## U1 [p.1] (important) Title or first line
 - teaches: <the semantic content — definitions, formulas with the meaning of each symbol, conditions, steps, relationships, numbers. Concise but complete: a reader of this entry alone must not lose meaning.>
 - visual: <what the figure/table/diagram teaches, precisely enough to redraw its meaning — axes, parts, direction of flow, labelled values — or "none">
-- flags: <optional, separated by "|": duplicate-of=<file>#U3 | example-of=U2 | abstract | procedure | unclear | admin>
+- flags: <optional, separated by "|": duplicate-of=<file>#U3 | example-of=U2 | abstract | procedure | mechanism | unclear | admin>
+- learning-gap: <optional, one per line within this unit: assumption or skipped step, where it occurs and why a newcomer would have to guess>
 - keys: <1–4 terms, separated by ";", that any faithful chapter must contain verbatim: the technical terms and proper names this unit introduces, in the source's wording>
 
 # Key verbatim
@@ -69,6 +70,9 @@ The frontmatter holds **only** `source`, `read_id` and `chapter`. Never write `s
 - **Priority** in parentheses: `critical | important | supporting | illustrative | redundant | administrative` (your first-pass judgment; the architect may revise).
 - **Flags.** `abstract`: a concept or rule with no example, number or visual anywhere in the source. `procedure`: the steps themselves are what is taught or examined — a calculation method, an algorithm, a proof to reproduce; such a unit keeps every step at every summary level, so list the steps in order under `teaches`.
 - **Keys** only for `critical`/`important` units, terms and names only — no formulas, numbers or sentences; singular form.
+- Preserve the evidence needed to teach each idea. For vocabulary capture context and examples. For history preserve attribution, sequence and uncertainty. For interpretations separate the observed detail from what the source infers. For diagrams retain scale, axes and relationships. For calculations preserve units, assumptions and intermediate reasoning. Record missing definitions or context as learning gaps without assuming a mechanism.
+- **Mechanisms.** Mark `mechanism` when explaining how or why an outcome occurs is a learning goal. A procedure can describe what to do while leaving the cause unclear. Capture the source's actual inputs, owner, triggers, ordering, intermediate states, effects and changed cases under `teaches`. For programs check inherited members, callback registration versus execution, framework work and data passed implicitly.
+- Put each unresolved assumption or transition under `- learning-gap:` in the affected unit, using its heading locator and narrowing to a line, slide or operation when possible. Example: `- learning-gap: At press(), the example uses an inherited method without saying which class supplies it or how the callback gets its argument.` Keep proposed explanations separate in `# Gaps`, keyed to the unit. Never put your own repair under `teaches`. Record a gap even when another file might fill it.
 - Record meaning, conditions, exceptions and process order precisely. Keep inputs, intermediate reasoning, results and interpretation from worked examples. When a topic recurs, record any new condition, counterexample or exception even if most of the wording repeats. Flag missing reasoning in `# Gaps` and leave additions to the plan.
 - Visual meaning counts: describe what a diagram/table teaches, not what it looks like.
 - Do not editorialise, reorder, or write learner prose here. Read the source once, top to bottom.

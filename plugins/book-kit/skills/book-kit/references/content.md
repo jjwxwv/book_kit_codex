@@ -22,6 +22,25 @@ Both editions teach the complete lesson from the same plan, section IDs, supplem
 
 Each level has its own draft store (`.book-state/drafts/L1/`, `L2/`), so both can exist side by side and switching back costs nothing.
 
+## Two independent tests
+
+**Coverage** asks whether the book preserves every teaching point. **Understanding** asks what the learner can explain at this point, with later sections closed. A complete checklist, executable code, a diagram or the right answer establishes only part of the evidence.
+
+At Level 2 choose the smallest set of goals that captures what the learner must actually do. A chapter can mix them. Use these same tasks for planning, teaching, and judging comprehension. The last column names the two audit excerpts for each task.
+
+| Goal | What can a beginner explain using only the book so far? | Evidence |
+|---|---|---|
+| `concept` | Define the idea in ordinary language, recognize an instance and explain a boundary if needed. | `meaning`, `example` |
+| `mechanism` | Trace the cause, input, intervening work and outcome. Vary one condition and predict a consequence or limit. | `flow`, `change` |
+| `calculation` | Choose a rule, justify the quantities and units, work it through and interpret or check the result. | `method`, `interpretation` |
+| `procedure` | Carry out an ordered step for a reason and recognize success or a likely error. | `step`, `check` |
+| `history` | Situate an event in time, identify the available evidence and distinguish a supported conclusion from a conjecture. | `source`, `inference` |
+| `language` | Choose words, grammar or register for a situation and explain an example or exception. | `context`, `usage` |
+| `interpretation` | Ground a reading in specific details, words or images. Allow other readings supported by the evidence. | `detail`, `reading` |
+| `visual` | Locate a feature of the figure or map and explain a spatial, visual or quantitative relationship. | `feature`, `relationship` |
+
+Example: a record saying a bridge was crossed on day 8 establishes it existed by then. Its exact construction date remains unknown. A poem might use light to evoke a scene and sound to convey movement. Explain which words support the reading. Avoid inventing a causal chain, a counterfactual or a single correct interpretation just to satisfy a format. Keep simple definitions simple.
+
 ## Content rules
 
 1. **Language.** Clear, natural, technically accurate prose in `book.language`. On first use give the original technical term in parentheses, e.g. "การทำให้เป็นบรรทัดฐาน (normalization)". One name per concept in the whole book. `content.audience` and `content.style_notes` set the tone — they never override these rules.

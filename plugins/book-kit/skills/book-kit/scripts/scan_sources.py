@@ -120,6 +120,11 @@ def main():
         out["plan_error"] = plan_error
     plan, shape = kitlib.normalize_plan(plan_raw) if plan_raw is not None else ({"chapters": [], "omitted": [],
                                                                             "has_omitted": False}, [])
+    if plan_raw is not None:
+        legacy, goal_errors = kitlib.goal_requirements(root, plan_raw, plan)
+        if legacy:
+            out["unclassified_sections"] = legacy
+        shape.extend(goal_errors)
     if needs["refresh"]:
         out["office"] = {"refresh": needs["refresh"],
                          "do": "run extract_office.py --all, then scan again (slide and line counts and recovered content appear)"}

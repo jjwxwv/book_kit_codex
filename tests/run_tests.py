@@ -51,6 +51,15 @@ def write(path, text):
     if ".part-" in Path(path).name and text.startswith("{") and '"mode"' in text:
         # A simulated auditor gets the scan snapshot before producing its part.
         data = json.loads(text)
+        # Older workflow tests simulate a complete inspection of the sample program in 3.3.
+        # Explicit mechanisms (including an empty map) always take precedence.
+        if data.get("mode") == "chapter" and data.get("level") == 2 and "mechanisms" not in data:
+            cid = str(data.get("chapter"))
+            sample = Path(path).parents[1] / "drafts/L2" / f"ch-{cid}.html"
+            if cid.isdigit() and sample.is_file() and "posterior = sens * prior" in read(sample):
+                data["mechanisms"] = {f"{cid}.3": {
+                    "flow": "แล้วบวกสองส่วนเพื่อหาสัดส่วนผลบวกทั้งหมด",
+                    "change": "เมื่อไม่มีผลบวกจากกลุ่มที่ไม่ป่วย ตัวตั้งกับตัวหารจะเท่ากัน"}}
         if "snapshot" not in data:
             data["snapshot"] = scan(str(Path(path).parents[2]))["audit_snapshot"]
         text = json.dumps(data, ensure_ascii=False)
@@ -206,7 +215,7 @@ def t_build_level2():
     s = scan(root)
     check("scan: diff + config + level blocks", s["summary"]["added"] == 6 and s["config"]["level"] == 2
           and s["config"]["level_name"] == "study" and s["level"]["write_full"] == []
-          and s["level"]["write_delta"] == {} and s["kit"] == "2.1.1", s)
+          and s["level"]["write_delta"] == {} and s["kit"] == "2.1.2", s)
     check("scan: nothing has to be read when every source has a current extraction (resume without re-reading)",
           s["extract"] == [] and "state" not in s and "stamp" not in s, s.get("extract"))
     rc, b = build(root)
@@ -723,7 +732,7 @@ def t_stale():
           validate(root)[0] == 0 and scan(root)["level"]["write_delta"] == {})
     plan = load_plan(root)
     section(plan, "4.1")["title_th"] = "ชื่อใหม่"
-    plan["chapters"][3]["sections"].append({"id": "4.3", "title_th": "หัวข้อใหม่", "priority": "important", "covers": []})
+    plan["chapters"][3]["sections"].append({"id": "4.3", "title_th": "หัวข้อใหม่", "priority": "important", "covers": [], "learning_goals": ["concept"]})
     plan["chapters"][1]["sections"] = [x for x in plan["chapters"][1]["sections"] if x["id"] != "2.3"]
     plan["omitted"] = [{"ref": "ext:ch2/2.3-review.md#U2-U4", "state": "omitted_justified", "reason": "outside the teaching scope"}]
     save_plan(root, plan)
@@ -2128,7 +2137,7 @@ def t_static_contract():
     manifest = json.loads((home / ".codex-plugin/plugin.json").read_text("utf8"))
     import kitlib
     check("Codex: local marketplace -> manifest -> skill", (Path(REPO) / entry["source"]["path"]).resolve() == home
-          and manifest["name"] == entry["name"] == "book-kit" and manifest["version"] == kitlib.KIT_VERSION == "2.1.1"
+          and manifest["name"] == entry["name"] == "book-kit" and manifest["version"] == kitlib.KIT_VERSION == "2.1.2"
           and (home / manifest["skills"] / "book-kit/SKILL.md").is_file())
     skill = Path(SKILL)
     prompts = [skill / "SKILL.md", *sorted((skill / "references").glob("*.md"))]
@@ -2181,8 +2190,8 @@ def t_v116():
     plan = load_plan(root)
     plan.pop("removed", None)
     plan["chapters"].append({"id": "4", "title_th": "การถดถอย", "page": "ch-4.html", "sections": [
-        {"id": "4.1", "title_th": "พื้นฐาน", "priority": "important", "covers": ["ext:ch4/4-regression.md#U1"]},
-        {"id": "4.2", "title_th": "ส่วนเหลือ", "priority": "important", "covers": ["ext:ch4/4-regression.md#U2"]}]})
+        {"id": "4.1", "title_th": "พื้นฐาน", "priority": "important", "learning_goals": ["concept"], "covers": ["ext:ch4/4-regression.md#U1"]},
+        {"id": "4.2", "title_th": "ส่วนเหลือ", "priority": "important", "learning_goals": ["concept"], "covers": ["ext:ch4/4-regression.md#U2"]}]})
     save_plan(root, plan)
     s = scan(root)
     rc, y = sync(root, "--plan")
@@ -2245,7 +2254,7 @@ def t_v116():
     build(root)
     plan = load_plan(root)
     section(plan, "3.3")["covers"] = ["ext:ch3/3-probability.md#U9-U11"]
-    plan["chapters"][2]["sections"].append({"id": "3.4", "title_th": "หัวข้อใหม่", "priority": "important",
+    plan["chapters"][2]["sections"].append({"id": "3.4", "title_th": "หัวข้อใหม่", "priority": "important", "learning_goals": ["concept"],
                                             "covers": ["ext:ch3/3-probability.md#U12"]})
     plan["renumber_request"] = ["3.4=3.2", "3.2=3.3", "3.3=3.4"]
     save_plan(root, plan)
@@ -2519,7 +2528,10 @@ def t_browser(root, renumbered):
         original.write_bytes(source_bytes)
         notes.parent.mkdir(parents=True, exist_ok=True)
         notes.write_bytes(note_bytes)
-        write(plan_path(root), full_plan)
+        restored = json.loads(full_plan)
+        for sec in restored["chapters"][3]["sections"]:
+            sec["learning_goals"] = ["concept"]
+        save_plan(root, restored)
         sync(root, "--plan")
         touch_draft(root, "4")
         assert build(root)[0] == 0
@@ -3276,6 +3288,318 @@ def t_210_review():
     check("U3: recall label must agree with a valid destination", "level.recall_link" in codes(validate(root)[1], "warnings"))
 
 
+def t_revised_212():
+    """Regression checks for the four multi-subject readiness findings."""
+    from pathlib import Path
+    sys.path.insert(0, SCRIPTS)
+    from validate_book import PageScan
+    from sync_state import comparison_text, check_learning, check_reused_answers
+
+    for level in (1, 2):
+        root = project("invisible-body-" + str(level), level)
+        assert build(root)[0] == 0
+        original = read(page(root, "ch-1.html"))
+        path = draft(root, 1, level)
+        body, summary = read(path).split('<div class="callout summary">', 1)
+        stamp, rest = body.split("\n", 1)
+        write(path, stamp + '\n<div hidden>' + rest + '</div><div class="callout summary">' + summary)
+        rc, result = rejected_candidate(root)
+        check(f"visibility: hidden L{level} chapter rejected before replacing publication",
+              "draft.section_empty" in codes(result) and original == read(page(root, "ch-1.html")), result)
+    ps = PageScan()
+    ps.feed('<main><h2 id="sec-1-1">1.1 Test</h2><div class="callout formula">'
+            '<p class="where" hidden>hidden definitions</p></div><div style="display:none">'
+            '<ol><li>hidden term</li></ol><figure>hidden diagram</figure><div class="callout example">'
+            'hidden example</div></div><p>visible text</p></main>')
+    ps.close()
+    check("visibility: hidden examples, formulas, keywords and instructions cannot satisfy coverage",
+          not ps.sec_has_ol and not ps.sec_examples and ps.formulas_bare == 1
+          and "".join(ps.sec_text["1.1"]) == "visible text")
+
+    root = project("goals-adoption")
+    assert build(root)[0] == 0
+    plan = load_plan(root)
+    check("migration: list unclassified IDs without rewriting the old plan",
+          "2.1" in scan(root)["unclassified_sections"] and "2.1" in validate(root)[1]["stats"]["unclassified_sections"])
+    plan["chapters"][1]["sections"].append({"id":"2.4", "title_th":"new", "covers":[]})
+    save_plan(root, plan)
+    check("migration: a new section in an existing plan requires its own goals",
+          "plan.learning_goals" in codes(sync(root, "--plan")[1]))
+    plan["chapters"][1]["sections"].pop()
+    section(plan, "2.1")["learning_goals"] = ["concept"]
+    save_plan(root, plan)
+    assert sync(root, "--plan")[0] == 0
+    del section(plan, "2.1")["learning_goals"]
+    save_plan(root, plan)
+    check("migration: a classified ID cannot silently revert to an unclassified ID",
+          "plan.learning_goals" in codes(sync(root, "--plan")[1]))
+    for version in (5, 6):
+        fresh = Path(TMP, f"new-plan-{version}")
+        fresh.mkdir()
+        assert run("init_project.py", root=str(fresh)).returncode == 0
+        save_plan(fresh, dict(plan, planVersion=version))
+        check(f"new project: version {version} cannot omit goal fields even before drafting",
+              "plan.learning_goals" in codes(sync(fresh, "--plan")[1]))
+
+    one = "The bridge was used on day eight"
+    two = "Its construction date is unknown"
+    prose = "".join((one + two).split())
+    target = {"4.1": ("ch-4.html", prose, prose, ["history"], ["history"])}
+    def evidence(answer, first=one, second=two):
+        out = {"problems": []}
+        record = {"source": first, "inference": second, "answer": answer}
+        parts = {"ch-4": {"understanding": {"4.1": {"history": record}}}}
+        checked = check_learning(target, parts, [], out)
+        check_reused_answers(checked, {"understanding": {"6.1": {"visual": {"answer": "Compare the points"}}}}, out)
+        return codes(out)
+    for answer in (one + ".", one + ", " + two + "!", "Compare the points"):
+        check("evidence: reject copied or misplaced answer " + answer, evidence(answer) == ["audit.understanding"])
+    good = "It had to exist by the time people crossed it."
+    check("evidence: shifted excerpts do not establish two independent facts",
+          evidence(good, one[:-1], one[1:]) == ["audit.understanding"] and not evidence(good))
+    check("evidence: preserve decimals, division and mathematical signs",
+          all(comparison_text(a) != comparison_text(b) for a, b in
+              [("1.23", "123"), ("a/b", "ab"), ("2+3", "2-3")]))
+    for method in ("--plan", "--renumber"):
+        for case, pairs in [("ambiguous", ["2.1=2.9", " 2.1 = 2.8 "]), ("unknown", ["2.99=2.9"])]:
+            root = project("mapping-" + case + method)
+            assert build(root)[0] == 0
+            args = [method]
+            if method == "--plan":
+                save_plan(root, dict(load_plan(root), renumber_request=pairs))
+            else:
+                args += pairs
+            def saved():
+                return {p.relative_to(root): p.read_bytes() for p in Path(root, ".book-state").rglob("*") if p.is_file()}
+            before = saved()
+            rc, y = sync(root, *args)
+            check(f"renumber: {method} rejects {case} mappings atomically",
+                  rc == 1 and "renumber.map" in codes(y) and saved() == before, y)
+
+
+def t_subject_goals():
+    """Subject-specific goals and safe state transitions on existing projects."""
+    from pathlib import Path
+    sys.path.insert(0, SCRIPTS)
+    from validate_book import PageScan
+
+    def parse(text):
+        scan_page = PageScan()
+        scan_page.feed('<main><h2 id="sec-1-1">1.1 Example</h2>' + text + '</main>')
+        scan_page.close()
+        return scan_page.sec_programs, "".join(q for q, _ in scan_page.sec_prose.get("1.1", []))
+
+    for hidden in ('hidden', 'style="DISPLAY : none !important"', 'style="visibility: collapse"',
+                   'style="opacity:0.0"', 'aria-hidden="true"', 'style="content-visibility:hidden"'):
+        _, text = parse(f'<div {hidden}><div>omitted</div>alsohidden</div><p>visible</p>')
+        check("subject: skip nested hidden evidence and resume after " + hidden, text.strip("\0") == "visible")
+    programs, text = parse('<pre>verse</pre><figure><figcaption>caption</figcaption></figure>'
+                           '<pre class="mermaid"><code>graph</code></pre><p>reading</p>')
+    check("subject: poems, diagrams and figure captions cannot provide a code trace",
+          not programs and text.strip("\0") == "reading")
+    check("subject: both semantic code block conventions trigger review",
+          all(parse(markup)[0] == {"1.1"} for markup in
+              ('<pre><code>calculate()</code></pre>', '<pre class="language-python">calculate()</pre>')))
+    root = project("subject-delta")
+    assert build(root)[0] == 0
+    plan = load_plan(root)
+    for bad in ([], ["unknown"], ["concept", 2]):
+        section(plan, "2.1")["learning_goals"] = bad
+        save_plan(root, plan)
+        check("subject: malformed goals rejected " + str(bad), sync(root, "--plan")[0] == 1)
+    section(plan, "2.1")["learning_goals"] = ["concept", "calculation"]
+    save_plan(root, plan)
+    rc, y = sync(root, "--plan")
+    brief = Path(root, ".book-state/plan/slices/ch-2.json")
+    check("subject: changing goals affects only the assigned section and reaches the writer",
+          rc == 0 and list(y["write"]) == ["2"] and y["write"]["2"]["changed"] == ["2.1"]
+          and json.loads(read(brief))["learning_goals"] == {"2.1": ["calculation", "concept"]}, y)
+    root = project("subject-move")
+    plan = load_plan(root)
+    section(plan, "2.1")["prerequisites"] = ["1"]
+    save_plan(root, plan)
+    assert build(root)[0] == 0
+    def saved():
+        return {p.relative_to(root): p.read_bytes() for p in Path(root, ".book-state").rglob("*") if p.is_file()}
+    before = saved()
+    rc, y = sync(root, "--renumber", "1=9")
+    check("subject: an invalid prerequisite move cannot mutate any live planning files",
+          rc == 1 and "plan.prerequisite" in codes(y) and before == saved(), y)
+
+
+def t_212():
+    """Separate coverage and working code from a beginner's explanation of that code."""
+    from pathlib import Path
+    program = ("class Button:\n"
+               "    def press(self):\n"
+               "        if self.enabled:\n"
+               "            self.on_press(self.value)\n\n"
+               "class Save(Button):\n"
+               "    enabled = True\n"
+               "    value = 7\n"
+               "    def on_press(self, value):\n"
+               "        print(value)\n\n"
+               "Save().press()")
+    flow = "ปุ่มบันทึกสืบทอดเมธอดกดปุ่มมาจากคลาสแม่"
+    change = "ถ้าปิดปุ่มไว้เงื่อนไขจะไม่ผ่าน จึงไม่มีตัวเลขปรากฏ"
+    explanation = (f"<p>{flow} เมื่อกดปุ่ม เมธอดนี้ตรวจว่าปุ่มเปิดอยู่หรือไม่ "
+                   "ถ้าเปิดอยู่จะส่งค่า 7 ที่เก็บในปุ่มให้ฟังก์ชันรับเหตุการณ์ของปุ่มบันทึกพิมพ์ออกมา</p>"
+                   f"<p>{change} ถ้ากดแล้วเงียบ ให้ตรวจค่าที่เปิดปิดปุ่มก่อน</p>")
+    proof = {"1": {"flow": flow, "change": change}}
+    check("L2: runnable example prints 7 and its disabled variation prints nothing",
+          all(subprocess.check_output([sys.executable, "-c", program.replace("= True", "= " + flag)]).strip() == result
+              for flag, result in (("True", b"7"), ("False", b""))))
+
+    def lesson(name, level=2, prose=""):
+        root = project(name, level)
+        src = Path(root, "sources/ch1/1 intro.md")
+        note = Path(extraction(root, "ch1/1-intro.md"))
+        write(src, program + "\n")
+        write(note, '---\nsource: sources/ch1/1 intro.md\nchapter: "1"\n---\n\n# Units\n\n'
+              f'## U1 [l.1-{len(program.splitlines())}] (critical) Button callback\n'
+              '- teaches: Save extends Button. Calling press prints 7 when enabled.\n- keys: Button; Save\n')
+        plan = load_plan(root)
+        section(plan, "1")["covers"] = ["ext:ch1/1-intro.md#U1"]
+        save_plan(root, plan)
+        write(draft(root, 1, level), f'<!-- book-kit:draft chapter="1" level="{level}" rev="1" -->\n'
+              f'<pre><code>{program}</code></pre>{prose}<div class="callout summary"><p>{change}</p></div>')
+        assert sync(root, "--stamp")[0] == 0
+        assert build(root)[0] == 0
+        return root
+
+    def inspect(root, cid, evidence=None, issues=None, level=2):
+        status = scan(root)
+        n = status["audit"].get("latest", 0) + 1
+        part = Path(root, f".book-state/audits/audit-{n}.part-ch-{cid}.json")
+        write(part, json.dumps(dict(snapshot=status["audit_snapshot"], level=level, mode="chapter",
+                                    chapter=cid, mechanisms=evidence or {}, findings=issues or [])))
+        return sync(root, "--merge-audit", "--audit", str(n), "--mode", "scope", "--expect", cid)
+
+    root = lesson("mechanism-code")
+    rc, report = validate(root)
+    check("L2: complete units, required terms and executable code still expose missing prose",
+          rc == 0 and "content.key_missing" not in codes(report, "warnings")
+          and "level.mechanism_missing" in codes(report, "warnings")
+          and report["stats"]["mechanism_sections"]["1"] == ["1"], report)
+    rc, result = inspect(root, "1")
+    check("L2: an empty inspection cannot certify code-only teaching",
+          rc == 1 and "audit.mechanism" in codes(result) and "ch-1.html#sec-1" in result["problems"][0]["detail"]
+          and Path(root, ".book-state/audits/audit-1.part-ch-1.json").exists(), result)
+    spoof = {"1": {"flow": "self.on_press(self.value)", "change": change}}
+    check("L2: code and chapter summary cannot supply audit excerpts",
+          "audit.mechanism" in codes(inspect(root, "1", spoof)[1]))
+    gap = dict(type="mechanism", severity="major", location="ch-1.html#sec-1",
+               description="The reader must guess which method calls on_press and where 7 comes from.",
+               suggested_fix="Trace the inherited press method, value and disabled case.")
+    rc, result = inspect(root, "1", issues=[gap])
+    check("L2: a specific explanation gap is reportable and waits for approval",
+          rc == 0 and result["audit"]["status"] == "pending_approval"
+          and "mechanism" in result["audit"]["findings"][0], result)
+    user_decision(root, "apply-fixes A1-B1 F1")
+    assert sync(root, "--set-audit", "approved", "--confirm", "A1-B1")[0] == 0
+    check("L2: an unsupported fixed verdict cannot close a mechanism finding",
+          "audit.mechanism" in codes(recheck(root, 1, "fixed")[1]) and scan(root)["audit"]["status"] == "approved")
+    edit(draft(root, 1), "</pre>", "</pre>" + explanation)
+    assert build(root)[0] == 0
+    recheck_path = Path(root, ".book-state/audits/audit-1.part-recheck.json")
+    part = json.loads(read(recheck_path))
+    part.update(snapshot=scan(root)["audit_snapshot"], mechanisms=proof)
+    write(recheck_path, json.dumps(part))
+    rc, result = sync(root, "--merge-audit", "--audit", "1")
+    check("L2: recheck accepts the two explanations in the corrected section",
+          rc == 0 and result["audit"]["status"] == "applied", result)
+
+    root = lesson("mechanism-explained", prose=explanation)
+    # Simulate upgrading an already published book with no pending writer work.
+    publication = Path(root, ".book-state/publication.json")
+    metadata = json.loads(read(publication))
+    metadata["L2"].pop("mechanism_sections")
+    metadata["L2"]["pending"] = []
+    write(publication, json.dumps(metadata))
+    check("L2: upgrade schedules a first inspection of existing code without rewriting",
+          build(root)[0] == 0 and scan(root)["audit"].get("review_chapters") == ["1", "3"]
+          and not scan(root)["level"]["write_delta"])
+    check("L2: repeating the flow as a changed condition fails",
+          "audit.mechanism" in codes(inspect(root, "1", {"1": dict(flow=flow, change=flow)})[1]))
+    check("L2: an explanation outside this section does not count",
+          "audit.mechanism" in codes(inspect(root, "1", {"1": dict(flow=flow, change="a made up passage")})[1]))
+    rc, result = inspect(root, "1", proof)
+    check("L2: a scoped inspection retains grounded evidence and clears just that chapter",
+          rc == 0 and result["audit"]["status"] == "clean" and build(root)[0] == 0
+          and scan(root)["audit"]["review_chapters"] == ["3"]
+          and json.loads(read(Path(root, ".book-state/audits/audit-1.json")))["mechanisms"] == proof, result)
+    root = lesson("mechanism-inline", prose=(
+        '<p>ปุ่ม <code>Save</code> เรียกเมธอดกดปุ่มที่รับมาจากคลาสแม่</p>'
+        '<p hidden>hidden variant must not count</p><p><code>self.on_press(self.value)</code></p>'
+        f'<p>{change}</p>'))
+    evidence = {"1": {"flow": "ปุ่ม Save เรียกเมธอดกดปุ่ม", "change": "hidden variant must not count"}}
+    check("L2: hidden text does not count as a variation",
+          "audit.mechanism" in codes(inspect(root, "1", evidence)[1]))
+    check("L2: inline code alone is not a causal explanation",
+          "audit.mechanism" in codes(inspect(root, "1", spoof)[1]))
+    evidence["1"]["change"] = change
+    check("L2: Thai prose spanning an inline identifier is citeable", inspect(root, "1", evidence)[0] == 0)
+    root = lesson("mechanism-replacement", prose=explanation)
+    path = Path(root, ".book-state/audits")
+    write(path / "audit-1.part-cross.json", json.dumps(dict(mode="cross", level=2, findings=[])))
+    assert sync(root, "--merge-audit", "--mode", "scope", "--expect", "1", "cross")[0] == 0
+    user_decision(root, "apply-fixes A1-B1 F1")
+    assert sync(root, "--set-audit", "approved", "--confirm", "A1-B1")[0] == 0
+    replacement = dict(mode="chapter", chapter="1", batch="A1-B1", level=2,
+                       snapshot=scan(root)["audit_snapshot"], findings=[])
+    batch = dict(mode="recheck", batch="A1-B1", level=2, snapshot=replacement["snapshot"],
+                 results=[{"id": "F1", "resolution": "fixed"}], findings=[], replacementParts={"ch-1": replacement})
+    write(path / "audit-1.part-recheck.json", json.dumps(batch))
+    check("L2: a replacement inspection also needs mechanism evidence",
+          "audit.mechanism" in codes(sync(root, "--merge-audit")[1]))
+    replacement["mechanisms"] = proof
+    write(path / "audit-1.part-recheck.json", json.dumps(batch))
+    check("L2: grounded replacement closes the missing inspection",
+          sync(root, "--merge-audit")[1].get("audit", {}).get("status") == "applied")
+    root = lesson("mechanism-review", 1)
+    check("L1: no Level 2 evidence requirement", not validate(root)[1]["stats"].get("mechanism_sections")
+          and inspect(root, "1", level=1)[0] == 0)
+
+    root = project("mechanism-notes")
+    edit(extraction(root, "ch2/2.3-review.md"), "- visual: none",
+         "- visual: none\n- flags: mechanism\n- learning-gap: The slide assumes a known divisor.")
+    plan = load_plan(root)
+    section(plan, "2.1")["prerequisites"] = ["1"]
+    section(plan, "2.2")["mechanism"] = True
+    save_plan(root, plan)
+    assert build(root)[0] == 0
+    brief = json.loads(read(Path(root, ".book-state/plan/slices/ch-2.json")))
+    row = next(u for u in brief["units"]["2.1"] if u["state"] == "merged")
+    check("L2: merged notes keep the gap, locator and owner in the writer's brief",
+          row.get("mechanism") and row["at"] == "§1" and row["learning_gaps"] == ["The slide assumes a known divisor."]
+          and brief.get("mechanism_sections") == ["2.1", "2.2"], row)
+    check("L2: the planner and analyst can identify mechanisms without code",
+          validate(root)[1]["stats"]["mechanism_sections"]["2"] == ["2.1", "2.2"])
+    rc, result = inspect(root, "2")
+    check("L2: empty evidence fails independently in each assigned section",
+          rc == 1 and codes(result) == ["audit.mechanism", "audit.mechanism"]
+          and [x["detail"].split(":")[0] for x in result["problems"]] == ["ch-2.html#sec-2-1", "ch-2.html#sec-2-2"])
+    Path(root, ".book-state/audits/audit-1.part-ch-2.json").rename(Path(root, "saved-test-part.json"))
+    check("L2: a scoped audit of another chapter needs no unrelated proof", inspect(root, "4")[0] == 0)
+    edit(draft(root, 2), '2.2.1 พิสัยและควอร์ไทล์</h3>', '2.2.1 พิสัยและควอร์ไทล์</h3>' + explanation)
+    assert build(root)[0] == 0
+    rc, result = inspect(root, "2", {"2.2": proof["1"], "2.1": proof["1"]})
+    check("L2: a child explanation cannot certify its parent or a sibling",
+          rc == 1 and codes(result) == ["audit.mechanism", "audit.mechanism"])
+    for dependency in ("2.1", "3.1", "9.9"):
+        section(plan, "2.1")["prerequisites"] = [dependency]
+        save_plan(root, plan)
+        check("planning: reject unavailable prerequisite " + dependency,
+              "plan.prerequisite" in codes(sync(root, "--plan")[1]))
+    section(plan, "2.1")["prerequisites"] = ["1"]
+    section(plan, "4.1")["prerequisites"] = ["3.2"]
+    plan["renumber_request"] = ["3.2=3.3", "3.3=3.2"]
+    save_plan(root, plan)
+    rc, result = sync(root, "--plan")
+    check("planning: prerequisite follows the original concept after a move",
+          rc == 0 and section(load_plan(root), "4.1")["prerequisites"] == ["3.3"], result)
+
+
 def t_211():
     """Both editions teach every assigned unit in its own section."""
     from pathlib import Path
@@ -3576,6 +3900,7 @@ def t_211_readiness():
 
 
 def main():
+    t_212()
     t_211_readiness()
     t_211()
     t_210_review()
@@ -3609,6 +3934,8 @@ def main():
     t_round_two()
     t_round_three()
     t_static_contract()
+    t_subject_goals()
+    t_revised_212()
     if "--browser" in sys.argv:
         fresh = project("browser")
         build(fresh)

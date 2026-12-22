@@ -22,7 +22,18 @@ for stream in (sys.stdout, sys.stderr):
     if hasattr(stream, "reconfigure"):
         stream.reconfigure(encoding="utf-8")
 
-KIT_VERSION = "2.1.1"
+KIT_VERSION = "2.1.2"
+# The plan can combine goals. Each pair names observable evidence for one reader task.
+GOAL_EVIDENCE = {
+    "concept": ("meaning", "example"),
+    "mechanism": ("flow", "change"),
+    "calculation": ("method", "interpretation"),
+    "procedure": ("step", "check"),
+    "history": ("source", "inference"),
+    "language": ("context", "usage"),
+    "interpretation": ("detail", "reading"),
+    "visual": ("feature", "relationship"),
+}
 TEMPLATE_CONTRACT = "11"
 # Version of the .pptx/.docx pre-extractor. 2 = equations, SmartArt text, shapes wrapped in
 # mc:AlternateContent, text boxes, chart data and line breaks are kept (v11.0 dropped them).
@@ -41,7 +52,8 @@ LEVELS = {
     1: {"key": "review", "goal": "Prior study. Review the complete lesson without reopening sources. "
                                  "Show how to choose and apply each method, including exceptions."},
     2: {"key": "study", "goal": "No prior subject knowledge. Teach the complete lesson, including exceptions. "
-                                "Introduce prerequisites, explain each step and interpret the result."},
+                                "Teach prerequisites before use. Match explanations to the learning goal. "
+                                "Explain why each step is needed, what supports a conclusion and where it applies."},
 }
 DEFAULT_LEVEL = 2
 LEGACY_DRAFT_LEVEL = 2          # drafts written before v11 carry no stamp; v10 wrote level 2
@@ -492,7 +504,7 @@ def parse_extraction(path, rel=""):
             current = {"n": n, "locator": _locator_numbers(loc.group(1)) if loc else set(),
                        "line_locator": _locator_numbers(loc.group(1), _LOC_LINE_RE, 400000) if loc else set(),
                        "priority": pr.group(1).lower() if pr else "", "flags": set(), "keys": [],
-                       "lines": [line.rstrip()]}
+                       "at": loc.group(1) if loc else "", "learning_gaps": [], "lines": [line.rstrip()]}
             info["order"].append(n)
             if n in info["units"]:
                 info["duplicates"].append(n)
@@ -515,6 +527,10 @@ def parse_extraction(path, rel=""):
                     current["flags"].add(tok.split("=")[0])
         elif low.startswith("- keys:"):
             current["keys"] = [k.strip() for k in stripped[7:].split(";") if k.strip()][:8]
+        elif low.startswith("- learning-gap:"):
+            gap = stripped.partition(":")[2].strip()
+            if gap and gap.lower() != "none":
+                current["learning_gaps"].append(gap)
     for u in info["units"].values():
         lines = u.pop("lines")
         u["text"] = "\n".join(lines).strip()
@@ -846,6 +862,47 @@ def plan_path(root):
     return os.path.join(root, ".book-state", "plan", "book-plan.json")
 
 
+def legacy_goals_path(root):
+    return Path(root, ".book-state", "plan", "legacy-goals.json")
+
+
+def goal_requirements(root, raw, plan):
+    """Return grandfathered IDs and errors. New assignments cannot inherit missing goals."""
+    missing = {s["id"] for ch in plan["chapters"] for s in ch["sections"] if "learning_goals" not in s}
+    if not missing:
+        return [], []
+    path = legacy_goals_path(root)
+    allowed = set()
+    if str(raw.get("planVersion")) != "6":
+        try:
+            ids = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(ids, list) or not all(isinstance(s, str) for s in ids):
+                raise ValueError("expected a list of section IDs")
+            allowed.update(ids)
+        except FileNotFoundError:
+            # First migration. Prefer the last successful chapter briefs, which
+            # predate any changes already made to the plan during this update.
+            briefs = list((path.parent / "slices").glob("ch-*.json"))
+            for brief in briefs:
+                try:
+                    data = json.loads(brief.read_text(encoding="utf-8"))
+                    chapter = _obj(data, "chapter")
+                    for s in chapter.get("sections") or []:
+                        if isinstance(s, dict) and "learning_goals" not in s:
+                            allowed.add(str(s.get("id")))
+                except (OSError, ValueError, TypeError, AttributeError):
+                    continue
+            if not briefs:
+                # Pre-slice projects may already have a plan but no published book.
+                allowed.update(missing)
+        except (OSError, ValueError) as exc:
+            return [], [{"code": "plan.learning_goals", "detail": f"Cannot read {path.name}: {exc}"}]
+    issues = [{"code": "plan.learning_goals", "detail":
+               f"Section {sid} needs learning_goals. Choose from {', '.join(GOAL_EVIDENCE)}."}
+              for sid in sorted(missing - allowed)]
+    return sorted(missing & allowed), issues
+
+
 def load_plan(root):
     """(plan_or_None, error_or_None)."""
     try:
@@ -930,11 +987,24 @@ def normalize_plan(plan):
                     continue
                 supps.append({"id": _id_text(sp.get("id")), "type": str(sp.get("type") or ""),
                               "reason": str(sp.get("reason") or "")})
+            if "mechanism" in s and not isinstance(s["mechanism"], bool):
+                problems.append({"code": "plan.shape", "detail": f"section {sid}: mechanism must be a boolean"})
             secs.append({"id": sid, "title": str(s.get("title_th") or s.get("title") or "").strip(),
                          "priority": str(s.get("priority") or ""), "notes": str(s.get("notes") or ""),
                          "covers": _str_list(s.get("covers"), problems, f"section {sid!r}: covers"),
                          "merged": _str_list(s.get("merged"), problems, f"section {sid!r}: merged"),
                          "supplements": supps})
+            # Absent fields must not change the input digest of a legacy audit.
+            if s.get("mechanism") is True:
+                secs[-1]["mechanism"] = True
+            if "learning_goals" in s:
+                goals = _str_list(s["learning_goals"], problems, f"section {sid}: learning_goals")
+                if not goals or any(g not in GOAL_EVIDENCE for g in goals):
+                    problems.append({"code": "plan.learning_goals", "detail":
+                                     f"Section {sid}: choose one or more of {', '.join(GOAL_EVIDENCE)}"})
+                secs[-1]["learning_goals"] = sorted(set(goals) & GOAL_EVIDENCE.keys())
+            if "prerequisites" in s:
+                secs[-1]["prerequisites"] = _str_list(s["prerequisites"], problems, f"section {sid}: prerequisites")
         out["chapters"].append({"id": cid, "title": str(ch.get("title_th") or ch.get("title") or "").strip(),
                                 "page": str(ch.get("page") or (f"ch-{cid}.html" if cid else "")), "sections": secs})
     omitted = plan.get("omitted")
@@ -951,7 +1021,7 @@ def normalize_plan(plan):
                 continue
             item = {"ref": str(e.get("ref") or ""), "state": str(e.get("state") or "omitted_justified"),
                     "reason": str(e.get("reason") or ""), "reason_code": str(e.get("reason_code") or "")}
-            if (str(plan.get("planVersion")) == "5" and item["state"] == "omitted_justified"
+            if (str(plan.get("planVersion")) in ("5", "6") and item["state"] == "omitted_justified"
                     and not item["reason_code"]):
                 problems.append({"code": "coverage.reason_code",
                                  "detail": f"{item['ref']}: specify covered_elsewhere or out_of_scope."})
@@ -1342,9 +1412,14 @@ def chapter_inputs(chapter, ext_idx, version=FP_VERSION):
                     else:
                         units.append([kind, epath, u["fp_text"] if u else None])
         units.sort(key=lambda x: tuple("" if v is None else v for v in x))
-        blob = json.dumps([s["title"], s["priority"], s["notes"], units,
-                           [[x["type"], x["reason"]] for x in s["supplements"]]],
-                          ensure_ascii=False, sort_keys=True)
+        inputs = [s["title"], s["priority"], s["notes"], units,
+                  [[x["type"], x["reason"]] for x in s["supplements"]]]
+        # Keep earlier fingerprints intact for sections without an added teaching brief.
+        if s.get("prerequisites") or s.get("mechanism"):
+            inputs.append([s.get("prerequisites", []), bool(s.get("mechanism"))])
+        if s.get("learning_goals"):
+            inputs.append({"learning_goals": s["learning_goals"]})
+        blob = json.dumps(inputs, ensure_ascii=False, sort_keys=True)
         sections[s["id"]] = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
     return {"sections": sections, "order": [s["id"] for s in chapter["sections"]]}
 
@@ -2594,6 +2669,10 @@ def check_plan(plan):
                 continue
             if sid.split(".")[0] != cid:
                 fail("plan.id_scope", f"section {sid} listed under chapter {cid}")
+            for prior in sec.get("prerequisites", []):
+                if prior not in sections:
+                    fail("plan.prerequisite", f"Section {sid} depends on {prior!r}, which is not taught earlier. "
+                         "Teach it first or supply the missing bridge here.")
             sections[sid] = {"page": page, "title": sec["title"], "chapter": cid}
             ids.append(sid)
             for sp in sec["supplements"]:
@@ -2661,9 +2740,12 @@ def chapter_slices(plan_raw, plan, info, by_section, ext_idx, cfg, write):
                     row["priority"] = u["priority"]
                 if u["keys"]:
                     row["keys"] = u["keys"]
-                for flag in ("procedure", "abstract"):
+                for flag in ("procedure", "abstract", "mechanism"):
                     if flag in u["flags"]:
                         row[flag] = True
+                if u.get("learning_gaps"):
+                    row["learning_gaps"] = u["learning_gaps"]
+                    row["at"] = u["at"]
                 rows.append(row)
                 p = ".book-state/extractions/" + epath
                 if p not in paths:
@@ -2677,6 +2759,21 @@ def chapter_slices(plan_raw, plan, info, by_section, ext_idx, cfg, write):
             "evidence": {sid: evidence_digest(rows, ext_idx) for sid, rows in units.items()},
             "draft": f".book-state/drafts/L{level}/ch-{cid}.html",
             "write": write.get(cid, {"mode": "none"})}
+        if level == 2:
+            goals = {}
+            for s in ch["sections"]:
+                sid = s["id"]
+                selected = set(s.get("learning_goals", []))
+                # Gaps can be missing definitions, context or evidence of any kind.
+                if s.get("mechanism") or any(r.get("mechanism") for r in units[sid]):
+                    selected.add("mechanism")
+                if selected:
+                    goals[sid] = sorted(selected)
+            if goals:
+                result[name]["learning_goals"] = goals
+            targets = [sid for sid, kinds in goals.items() if "mechanism" in kinds]
+            if targets:
+                result[name]["mechanism_sections"] = targets
     return result
 
 
@@ -2689,7 +2786,8 @@ def render_signature(cfg, templates):
     folder = Path(templates)
     theme = {path.relative_to(folder).as_posix(): file_sha256(path)
              for path in folder.rglob("*") if path.is_file()}
-    return digest_json([KIT_VERSION, cfg["book"], cfg["content"]["level"], cfg["content"]["recall_questions"],
+    # A rebuild also refreshes subject checks for books made with the earlier 2.1.2 package.
+    return digest_json([KIT_VERSION, "visible-lessons", cfg["book"], cfg["content"]["level"], cfg["content"]["recall_questions"],
                         cfg["ui"], theme])
 
 

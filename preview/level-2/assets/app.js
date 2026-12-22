@@ -237,15 +237,28 @@
       return best === null ? id : map[best] + id.slice(best.length);
     }
     var stored = get("read", []) || [], last = get("last", null), i;
-    function step(id) { return remap(String(id), history[i]); }
+    var moved = {};
+    function step(id) {
+      var next = remap(String(id), history[i]);
+      if (next !== id || moved[id]) nextMoved[next] = true;
+      return next;
+    }
     for (i = epoch; i < history.length; i++) {
+      var removed = history[i].$removed;
+      if (Array.isArray(removed)) {
+        stored = stored.filter(function (id) { return removed.indexOf(id) < 0; });
+        if (last && removed.indexOf(last.id) >= 0) { last = null; del("last"); }
+        continue;
+      }
+      var nextMoved = {};
       stored = stored.map(step);
       if (last && last.id) last.id = step(last.id);
+      moved = nextMoved;
     }
     // Reconcile deletions, page moves and re-used IDs even without a renumber event.
     var titles = get("readTitles", {}) || {};
     function survives(id) {
-      return !!hrefById[id] && (epoch < history.length || !titles[id] || titles[id] === titleById[id]);
+      return !!hrefById[id] && (moved[id] || !titles[id] || titles[id] === titleById[id]);
     }
     stored = stored.filter(survives);
     set("read", stored);

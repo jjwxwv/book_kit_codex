@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="book-kit 2.1.1">
+<meta name="generator" content="book-kit 2.1.2">
 <meta name="book-kit:template" content="11">
-<meta name="book-kit:draft-sha" content="5a58479bc222a1b3d8fcd57595eba27e0403d5f23bab181497293e4dc095a55d">
+<meta name="book-kit:draft-sha" content="e4475e22706f6c88c16db34c54afbac0fc9365d721b2b55958b9780a252d2007">
 <title>3 ความน่าจะเป็นเบื้องต้น — สถิติเบื้องต้นสำหรับการวิเคราะห์ข้อมูล</title>
 <link rel="stylesheet" href="assets/theme.css">
 <link rel="stylesheet" href="assets/style.css">
@@ -169,7 +169,7 @@
 <p><em>P</em>(<em>A</em> | <em>B</em>) กับ <em>P</em>(<em>B</em> | <em>A</em>) เป็นคนละค่ากัน ชุดตรวจที่ให้ผลบวกในผู้ป่วย 99% ไม่ได้แปลว่าผู้ที่ได้ผลบวกมีโอกาสป่วย 99% ต้องนำความชุกของโรคมาคิดด้วยเสมอ</p>
 </div>
 
-<p>ตัวอย่างการคำนวณด้วยโปรแกรม</p>
+<p>ลองคำนวณจากสัดส่วนแทนการนับคน โปรแกรมด้านล่างใช้จำนวนตั้งต้นจากตัวอย่างเดิม โดยเขียน 1% เป็น <code>0.01</code> แล้วทำงานทีละบรรทัดจากบนลงล่าง</p>
 <pre><code>prior = 0.01          # P(D)
 sens = 0.99           # P(+ | D)
 false_pos = 0.05      # P(+ | D')
@@ -177,6 +177,10 @@ false_pos = 0.05      # P(+ | D')
 p_pos = sens * prior + false_pos * (1 - prior)
 posterior = sens * prior / p_pos
 print(round(posterior, 3))   # 0.167</code></pre>
+
+<p>สามบรรทัดแรกเก็บสัดส่วนผู้ป่วย (<code>prior</code>) อัตราที่ตรวจพบในกลุ่มผู้ป่วย (<code>sens</code>) และอัตราผลบวกในกลุ่มที่ไม่ป่วย (<code>false_pos</code>) ส่วน <code>1 - prior</code> คือสัดส่วนคนไม่ป่วยที่เหลือ</p>
+<p>โปรแกรมคูณอัตราผลบวกของแต่ละกลุ่มด้วยสัดส่วนของกลุ่มนั้น แล้วบวกสองส่วนเพื่อหาสัดส่วนผลบวกทั้งหมด จึงได้ <code>p_pos</code> เท่ากับ 0.0099 + 0.0495 = 0.0594 จากนั้นหารส่วนที่ป่วยและมีผลบวกด้วยผลบวกทั้งหมดเพื่อหา <code>posterior</code> บรรทัดสุดท้ายปัดเศษให้เหลือสามตำแหน่งแล้วแสดง 0.167 ซึ่งตรงกับ 99 จาก 594 คน</p>
+<p>ลองเปลี่ยนเฉพาะ <code>false_pos</code> เป็น 0 เมื่อไม่มีผลบวกจากกลุ่มที่ไม่ป่วย ตัวตั้งกับตัวหารจะเท่ากัน จึงเห็นผลลัพธ์ 1.0 ถ้ายังเห็น 0.167 ให้ตรวจว่าได้รันบรรทัดคำนวณใหม่หลังเปลี่ยนค่าแล้วหรือยัง วิธีนี้ใช้ได้เมื่อมีโอกาสเกิดผลบวก ถ้า <code>p_pos</code> เป็นศูนย์จะหารไม่ได้</p>
 
 <div class="callout summary">
 <ul>
